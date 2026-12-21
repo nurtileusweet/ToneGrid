@@ -17,25 +17,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Fetch Third-Party Dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path third_party | Out-Null
+          git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git third_party/eigen
+          git clone --depth 1 --recursive https://github.com/sdatkinson/NeuralAmpModelerCore.git third_party/NeuralAmpModelerCore
+          git clone --depth 1 https://github.com/HiFi-LoFi/FFTConvolver.git third_party/FFTConvolver
+          git clone --depth 1 --branch v1.91.9 https://github.com/ocornut/imgui.git third_party/imgui
+          git clone --depth 1 --branch 0.11.21 https://github.com/mackron/miniaudio.git third_party/miniaudio
+
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Configure & Build (Release)
         shell: cmd
-        run: |
-          cmake --preset windows-release
-          cmake --build --preset windows-release
-          ctest --test-dir build\release --output-on-failure
+        run: cmake --preset windows-release && cmake --build --preset windows-release && ctest --test-dir build\release --output-on-failure
 
       - name: Package Portable ZIP
         shell: pwsh
         run: |
+          $exe = Get-ChildItem -Path build -Filter ToneGrid.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "ToneGrid.exe not found!" }
           New-Item -ItemType Directory -Force -Path dist\ToneGrid_Portable | Out-Null
-          Copy-Item build\release\app_ui\ToneGrid.exe dist\ToneGrid_Portable\
+          Copy-Item $exe.FullName dist\ToneGrid_Portable\ToneGrid.exe
           Copy-Item -Recurse assets dist\ToneGrid_Portable\assets
           Copy-Item *.psim dist\ToneGrid_Portable\ -ErrorAction SilentlyContinue
           Compress-Archive -Path dist\ToneGrid_Portable\* -DestinationPath dist\ToneGrid_Portable.zip
-          Copy-Item build\release\app_ui\ToneGrid.exe dist\ToneGrid.exe
+          Copy-Item $exe.FullName dist\ToneGrid.exe
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
