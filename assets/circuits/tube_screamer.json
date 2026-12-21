@@ -1,0 +1,92 @@
+{
+  "format_version": 1,
+  "name": "Tube Screamer (TS808 Overdrive)",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "U1",
+      "type": "OpAmp",
+      "model": "JRC4558",
+      "gain": 100000,
+      "rail_voltage": 3.5,
+      "pins": { "in_pos": "in", "in_neg": "n_fb", "out": "n_clip" }
+    },
+    {
+      "id": "R_g",
+      "type": "R",
+      "value": "4k7",
+      "pins": { "a": "n_fb", "b": "n_cg" }
+    },
+    {
+      "id": "C_g",
+      "type": "C",
+      "value": "47nF",
+      "pins": { "a": "n_cg", "b": "0" }
+    },
+    {
+      "id": "R_fb_min",
+      "type": "R",
+      "value": "51k",
+      "pins": { "a": "n_fb", "b": "n_drv" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Drive",
+      "value": "500k",
+      "taper": "linear",
+      "position": 0.65,
+      "pins": { "cw": "n_drv", "wiper": "n_drv", "ccw": "n_clip" }
+    },
+    {
+      "id": "D1",
+      "type": "Diode",
+      "model": "1N4148",
+      "pins": { "anode": "n_clip", "cathode": "n_fb" }
+    },
+    {
+      "id": "D2",
+      "type": "Diode",
+      "model": "1N4148",
+      "pins": { "anode": "n_fb", "cathode": "n_clip" }
+    },
+    {
+      "id": "C_fb",
+      "type": "C",
+      "value": "51pF",
+      "pins": { "a": "n_clip", "b": "n_fb" }
+    },
+    {
+      "id": "R_tone",
+      "type": "R",
+      "value": "1k",
+      "pins": { "a": "n_clip", "b": "n_t1" }
+    },
+    {
+      "id": "VR2",
+      "type": "Pot",
+      "label": "Tone",
+      "value": "10k",
+      "taper": "log",
+      "position": 0.7,
+      "pins": { "cw": "n_t1", "wiper": "n_t2", "ccw": "n_t2" }
+    },
+    {
+      "id": "C_tone",
+      "type": "C",
+      "value": "10nF",
+      "pins": { "a": "n_t2", "b": "0" }
+    },
+    {
+      "id": "VR3",
+      "type": "Pot",
+      "label": "Level",
+      "value": "100k",
+      "taper": "log",
+      "position": 0.75,
+      "pins": { "cw": "n_t2", "wiper": "out", "ccw": "0" }
+    }
+  ]
+}

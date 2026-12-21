@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "name": "Ruby Mini Amp (LM386)",
+  "supply_voltage": 9.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R_in", "type": "R", "value": "1.5M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C_in", "type": "C", "value": "47nF", "pins": {"a": "in", "b": "n_pot"}},
+    {"id": "VR1", "type": "Pot", "label": "Volume", "value": "10k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_pot", "wiper": "n_amp_in", "ccw": "0"}},
+    {"id": "U1", "type": "OpAmp", "model": "LM386", "gain": 45,
+     "pins": {"in_pos": "n_amp_in", "in_neg": "0", "out": "n_pwr"}},
+    {"id": "C_out", "type": "C", "value": "220uF", "pins": {"a": "n_pwr", "b": "n_spk"}},
+    {"id": "R_zobel", "type": "R", "value": "10R", "pins": {"a": "n_pwr", "b": "n_zob"}},
+    {"id": "C_zobel", "type": "C", "value": "47nF", "pins": {"a": "n_zob", "b": "0"}},
+    {"id": "VR2", "type": "Pot", "label": "Output", "value": "10k", "taper": "log", "position": 0.5,
+     "pins": {"cw": "n_spk", "wiper": "out", "ccw": "0"}}
+  ]
+}

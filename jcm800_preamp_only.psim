@@ -1,0 +1,1151 @@
+{
+  "components": [
+    {
+      "footprint": "AXIAL",
+      "id": "R1",
+      "label": "R1",
+      "pins": {
+        "a": "in",
+        "b": "0"
+      },
+      "type": "R",
+      "value": "1M"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C1",
+      "label": "C1",
+      "pins": {
+        "a": "in",
+        "b": "n_g1"
+      },
+      "type": "C",
+      "value": "22nF"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R2",
+      "label": "R2",
+      "pins": {
+        "a": "n_g1",
+        "b": "n_in1"
+      },
+      "type": "R",
+      "value": "10k"
+    },
+    {
+      "footprint": "CERAMIC",
+      "id": "C2",
+      "label": "C2",
+      "pins": {
+        "a": "n_in1",
+        "b": "0"
+      },
+      "type": "C",
+      "value": "220pF"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R3",
+      "label": "R3",
+      "pins": {
+        "a": "n_in1",
+        "b": "0"
+      },
+      "type": "R",
+      "value": "1M"
+    },
+    {
+      "footprint": "DIP-8",
+      "id": "U1A",
+      "label": "U1A",
+      "model": "TL072",
+      "pins": {
+        "in_neg": "n_fb1",
+        "in_pos": "n_in1",
+        "out": "n_oa1"
+      },
+      "type": "OpAmp",
+      "value": "TL072"
+    },
+    {
+      "footprint": "POT-3",
+      "id": "VR1",
+      "label": "Gain",
+      "pins": {
+        "ccw": "n_oa1",
+        "cw": "n_fb1",
+        "wiper": "n_fb1"
+      },
+      "position": 0.7,
+      "taper": "log",
+      "type": "Pot",
+      "value": "100k"
+    },
+    {
+      "footprint": "CERAMIC",
+      "id": "C4",
+      "label": "C4",
+      "pins": {
+        "a": "n_oa1",
+        "b": "n_fb1"
+      },
+      "type": "C",
+      "value": "100pF"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R4",
+      "label": "R4",
+      "pins": {
+        "a": "n_fb1",
+        "b": "n_fb1_c"
+      },
+      "type": "R",
+      "value": "2.2k"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C3",
+      "label": "C3",
+      "pins": {
+        "a": "n_fb1_c",
+        "b": "0"
+      },
+      "type": "C",
+      "value": "100nF"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C5",
+      "label": "C5",
+      "pins": {
+        "a": "n_oa1",
+        "b": "n_st2_r"
+      },
+      "type": "C",
+      "value": "10nF"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R5",
+      "label": "R5",
+      "pins": {
+        "a": "n_st2_r",
+        "b": "n_in2"
+      },
+      "type": "R",
+      "value": "10k"
+    },
+    {
+      "footprint": "DIP-8",
+      "id": "U1B",
+      "label": "U1B",
+      "model": "TL072",
+      "pins": {
+        "in_neg": "n_in2",
+        "in_pos": "0",
+        "out": "n_oa2"
+      },
+      "type": "OpAmp",
+      "value": "TL072"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R6",
+      "label": "R6",
+      "pins": {
+        "a": "n_in2",
+        "b": "n_oa2"
+      },
+      "type": "R",
+      "value": "680k"
+    },
+    {
+      "footprint": "CERAMIC",
+      "id": "C6",
+      "label": "C6",
+      "pins": {
+        "a": "n_in2",
+        "b": "n_oa2"
+      },
+      "type": "C",
+      "value": "120pF"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C7",
+      "label": "C7",
+      "pins": {
+        "a": "n_oa2",
+        "b": "n_clip_r"
+      },
+      "type": "C",
+      "value": "220nF"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R7",
+      "label": "R7",
+      "pins": {
+        "a": "n_clip_r",
+        "b": "n_clip"
+      },
+      "type": "R",
+      "value": "1k"
+    },
+    {
+      "footprint": "LED-5MM",
+      "id": "D1",
+      "label": "D1",
+      "model": "LED",
+      "pins": {
+        "anode": "n_clip",
+        "cathode": "0"
+      },
+      "type": "Diode",
+      "value": "LED"
+    },
+    {
+      "footprint": "LED-5MM",
+      "id": "D2",
+      "label": "D2",
+      "model": "LED",
+      "pins": {
+        "anode": "0",
+        "cathode": "n_clip"
+      },
+      "type": "Diode",
+      "value": "LED"
+    },
+    {
+      "footprint": "AXIAL",
+      "id": "R8",
+      "label": "R8",
+      "pins": {
+        "a": "n_clip",
+        "b": "n_slope"
+      },
+      "type": "R",
+      "value": "39k"
+    },
+    {
+      "footprint": "CERAMIC",
+      "id": "C8",
+      "label": "C8",
+      "pins": {
+        "a": "n_clip",
+        "b": "n_tr_cw"
+      },
+      "type": "C",
+      "value": "470pF"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C9",
+      "label": "C9",
+      "pins": {
+        "a": "n_slope",
+        "b": "n_bm_top"
+      },
+      "type": "C",
+      "value": "22nF"
+    },
+    {
+      "footprint": "FILM",
+      "id": "C10",
+      "label": "C10",
+      "pins": {
+        "a": "n_slope",
+        "b": "n_mid_cw"
+      },
+      "type": "C",
+      "value": "22nF"
+    },
+    {
+      "footprint": "POT-3",
+      "id": "VR2",
+      "label": "Bass",
+      "pins": {
+        "ccw": "n_bm_top",
+        "cw": "n_mid_cw",
+        "wiper": "n_mid_cw"
+      },
+      "position": 0.55,
+      "taper": "log",
+      "type": "Pot",
+      "value": "100k"
+    },
+    {
+      "footprint": "POT-3",
+      "id": "VR3",
+      "label": "Middle",
+      "pins": {
+        "ccw": "0",
+        "cw": "n_mid_cw",
+        "wiper": "n_mid_w"
+      },
+      "position": 0.6,
+      "taper": "linear",
+      "type": "Pot",
+      "value": "25k"
+    },
+    {
+      "footprint": "POT-3",
+      "id": "VR4",
+      "label": "Treble",
+      "pins": {
+        "ccw": "n_mid_w",
+        "cw": "n_tr_cw",
+        "wiper": "n_ts_out"
+      },
+      "position": 0.6,
+      "taper": "linear",
+      "type": "Pot",
+      "value": "100k"
+    },
+    {
+      "footprint": "POT-3",
+      "id": "VR5",
+      "label": "Level",
+      "pins": {
+        "ccw": "0",
+        "cw": "n_ts_out",
+        "wiper": "out"
+      },
+      "position": 0.65,
+      "taper": "log",
+      "type": "Pot",
+      "value": "100k"
+    }
+  ],
+  "format_version": 2,
+  "layout": {
+    "board_type": "stripboard",
+    "columns": 34,
+    "has_layout": true,
+    "jumpers": [],
+    "placements": [
+      {
+        "id": "R1",
+        "pins": [
+          {
+            "col": 3,
+            "net": "in",
+            "pin": "a",
+            "row": 2
+          },
+          {
+            "col": 3,
+            "net": "0",
+            "pin": "b",
+            "row": 3
+          }
+        ],
+        "rotation": 0,
+        "x": 3,
+        "y": 2
+      },
+      {
+        "id": "C1",
+        "pins": [
+          {
+            "col": 4,
+            "net": "in",
+            "pin": "a",
+            "row": 2
+          },
+          {
+            "col": 4,
+            "net": "n_g1",
+            "pin": "b",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 4,
+        "y": 2
+      },
+      {
+        "id": "R2",
+        "pins": [
+          {
+            "col": 5,
+            "net": "n_g1",
+            "pin": "a",
+            "row": 0
+          },
+          {
+            "col": 5,
+            "net": "n_in1",
+            "pin": "b",
+            "row": 1
+          }
+        ],
+        "rotation": 0,
+        "x": 5,
+        "y": 0
+      },
+      {
+        "id": "C2",
+        "pins": [
+          {
+            "col": 6,
+            "net": "n_in1",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 6,
+            "net": "0",
+            "pin": "b",
+            "row": 3
+          }
+        ],
+        "rotation": 0,
+        "x": 6,
+        "y": 1
+      },
+      {
+        "id": "R3",
+        "pins": [
+          {
+            "col": 7,
+            "net": "n_in1",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 7,
+            "net": "0",
+            "pin": "b",
+            "row": 3
+          }
+        ],
+        "rotation": 0,
+        "x": 7,
+        "y": 1
+      },
+      {
+        "id": "U1A",
+        "pins": [
+          {
+            "col": 8,
+            "net": "n_fb1",
+            "pin": "in_neg",
+            "row": 0
+          },
+          {
+            "col": 8,
+            "net": "n_in1",
+            "pin": "in_pos",
+            "row": 1
+          },
+          {
+            "col": 8,
+            "net": "n_oa1",
+            "pin": "out",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 8,
+        "y": 0
+      },
+      {
+        "id": "VR1",
+        "pins": [
+          {
+            "col": 9,
+            "net": "n_oa1",
+            "pin": "ccw",
+            "row": 2
+          },
+          {
+            "col": 9,
+            "net": "n_fb1",
+            "pin": "cw",
+            "row": 0
+          },
+          {
+            "col": 10,
+            "net": "n_fb1",
+            "pin": "wiper",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 9,
+        "y": 2
+      },
+      {
+        "id": "C4",
+        "pins": [
+          {
+            "col": 11,
+            "net": "n_oa1",
+            "pin": "a",
+            "row": 2
+          },
+          {
+            "col": 11,
+            "net": "n_fb1",
+            "pin": "b",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 11,
+        "y": 2
+      },
+      {
+        "id": "R4",
+        "pins": [
+          {
+            "col": 12,
+            "net": "n_fb1",
+            "pin": "a",
+            "row": 0
+          },
+          {
+            "col": 12,
+            "net": "n_fb1_c",
+            "pin": "b",
+            "row": 1
+          }
+        ],
+        "rotation": 0,
+        "x": 12,
+        "y": 0
+      },
+      {
+        "id": "C3",
+        "pins": [
+          {
+            "col": 13,
+            "net": "n_fb1_c",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 13,
+            "net": "0",
+            "pin": "b",
+            "row": 3
+          }
+        ],
+        "rotation": 0,
+        "x": 13,
+        "y": 1
+      },
+      {
+        "id": "C5",
+        "pins": [
+          {
+            "col": 14,
+            "net": "n_oa1",
+            "pin": "a",
+            "row": 2
+          },
+          {
+            "col": 14,
+            "net": "n_st2_r",
+            "pin": "b",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 14,
+        "y": 2
+      },
+      {
+        "id": "R5",
+        "pins": [
+          {
+            "col": 15,
+            "net": "n_st2_r",
+            "pin": "a",
+            "row": 0
+          },
+          {
+            "col": 15,
+            "net": "n_in2",
+            "pin": "b",
+            "row": 1
+          }
+        ],
+        "rotation": 0,
+        "x": 15,
+        "y": 0
+      },
+      {
+        "id": "U1B",
+        "pins": [
+          {
+            "col": 16,
+            "net": "n_in2",
+            "pin": "in_neg",
+            "row": 1
+          },
+          {
+            "col": 16,
+            "net": "0",
+            "pin": "in_pos",
+            "row": 3
+          },
+          {
+            "col": 16,
+            "net": "n_oa2",
+            "pin": "out",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 16,
+        "y": 1
+      },
+      {
+        "id": "R6",
+        "pins": [
+          {
+            "col": 17,
+            "net": "n_in2",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 17,
+            "net": "n_oa2",
+            "pin": "b",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 17,
+        "y": 1
+      },
+      {
+        "id": "C6",
+        "pins": [
+          {
+            "col": 18,
+            "net": "n_in2",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 18,
+            "net": "n_oa2",
+            "pin": "b",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 18,
+        "y": 1
+      },
+      {
+        "id": "C7",
+        "pins": [
+          {
+            "col": 19,
+            "net": "n_oa2",
+            "pin": "a",
+            "row": 2
+          },
+          {
+            "col": 19,
+            "net": "n_clip_r",
+            "pin": "b",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 19,
+        "y": 2
+      },
+      {
+        "id": "R7",
+        "pins": [
+          {
+            "col": 20,
+            "net": "n_clip_r",
+            "pin": "a",
+            "row": 0
+          },
+          {
+            "col": 20,
+            "net": "n_clip",
+            "pin": "b",
+            "row": 4
+          }
+        ],
+        "rotation": 0,
+        "x": 20,
+        "y": 0
+      },
+      {
+        "id": "D1",
+        "pins": [
+          {
+            "col": 21,
+            "net": "n_clip",
+            "pin": "anode",
+            "row": 4
+          },
+          {
+            "col": 21,
+            "net": "0",
+            "pin": "cathode",
+            "row": 3
+          }
+        ],
+        "rotation": 0,
+        "x": 21,
+        "y": 4
+      },
+      {
+        "id": "D2",
+        "pins": [
+          {
+            "col": 22,
+            "net": "0",
+            "pin": "anode",
+            "row": 3
+          },
+          {
+            "col": 22,
+            "net": "n_clip",
+            "pin": "cathode",
+            "row": 4
+          }
+        ],
+        "rotation": 0,
+        "x": 22,
+        "y": 3
+      },
+      {
+        "id": "R8",
+        "pins": [
+          {
+            "col": 23,
+            "net": "n_clip",
+            "pin": "a",
+            "row": 4
+          },
+          {
+            "col": 23,
+            "net": "n_slope",
+            "pin": "b",
+            "row": 1
+          }
+        ],
+        "rotation": 0,
+        "x": 23,
+        "y": 4
+      },
+      {
+        "id": "C8",
+        "pins": [
+          {
+            "col": 24,
+            "net": "n_clip",
+            "pin": "a",
+            "row": 4
+          },
+          {
+            "col": 24,
+            "net": "n_tr_cw",
+            "pin": "b",
+            "row": 5
+          }
+        ],
+        "rotation": 0,
+        "x": 24,
+        "y": 4
+      },
+      {
+        "id": "C9",
+        "pins": [
+          {
+            "col": 25,
+            "net": "n_slope",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 25,
+            "net": "n_bm_top",
+            "pin": "b",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 25,
+        "y": 1
+      },
+      {
+        "id": "C10",
+        "pins": [
+          {
+            "col": 26,
+            "net": "n_slope",
+            "pin": "a",
+            "row": 1
+          },
+          {
+            "col": 26,
+            "net": "n_mid_cw",
+            "pin": "b",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 26,
+        "y": 1
+      },
+      {
+        "id": "VR2",
+        "pins": [
+          {
+            "col": 27,
+            "net": "n_bm_top",
+            "pin": "ccw",
+            "row": 0
+          },
+          {
+            "col": 27,
+            "net": "n_mid_cw",
+            "pin": "cw",
+            "row": 2
+          },
+          {
+            "col": 28,
+            "net": "n_mid_cw",
+            "pin": "wiper",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 27,
+        "y": 0
+      },
+      {
+        "id": "VR3",
+        "pins": [
+          {
+            "col": 29,
+            "net": "0",
+            "pin": "ccw",
+            "row": 3
+          },
+          {
+            "col": 29,
+            "net": "n_mid_cw",
+            "pin": "cw",
+            "row": 2
+          },
+          {
+            "col": 29,
+            "net": "n_mid_w",
+            "pin": "wiper",
+            "row": 0
+          }
+        ],
+        "rotation": 0,
+        "x": 29,
+        "y": 3
+      },
+      {
+        "id": "VR4",
+        "pins": [
+          {
+            "col": 30,
+            "net": "n_mid_w",
+            "pin": "ccw",
+            "row": 0
+          },
+          {
+            "col": 30,
+            "net": "n_tr_cw",
+            "pin": "cw",
+            "row": 5
+          },
+          {
+            "col": 30,
+            "net": "n_ts_out",
+            "pin": "wiper",
+            "row": 1
+          }
+        ],
+        "rotation": 0,
+        "x": 30,
+        "y": 0
+      },
+      {
+        "id": "VR5",
+        "pins": [
+          {
+            "col": 31,
+            "net": "0",
+            "pin": "ccw",
+            "row": 3
+          },
+          {
+            "col": 31,
+            "net": "n_ts_out",
+            "pin": "cw",
+            "row": 1
+          },
+          {
+            "col": 31,
+            "net": "out",
+            "pin": "wiper",
+            "row": 2
+          }
+        ],
+        "rotation": 0,
+        "x": 31,
+        "y": 3
+      }
+    ],
+    "rows": 6,
+    "terminals": [
+      {
+        "col": 1,
+        "net": "0",
+        "row": 3
+      },
+      {
+        "col": 1,
+        "net": "in",
+        "row": 2
+      },
+      {
+        "col": 32,
+        "net": "out",
+        "row": 2
+      }
+    ],
+    "track_cuts": [
+      {
+        "col": 6,
+        "row": 0
+      },
+      {
+        "col": 13,
+        "row": 0
+      },
+      {
+        "col": 17,
+        "row": 0
+      },
+      {
+        "col": 22,
+        "row": 0
+      },
+      {
+        "col": 28,
+        "row": 0
+      },
+      {
+        "col": 10,
+        "row": 1
+      },
+      {
+        "col": 14,
+        "row": 1
+      },
+      {
+        "col": 20,
+        "row": 1
+      },
+      {
+        "col": 28,
+        "row": 1
+      },
+      {
+        "col": 6,
+        "row": 2
+      },
+      {
+        "col": 15,
+        "row": 2
+      },
+      {
+        "col": 22,
+        "row": 2
+      },
+      {
+        "col": 30,
+        "row": 2
+      }
+    ]
+  },
+  "meta": {
+    "author": "Marshall JCM800 Preamp (Board 1)",
+    "date": "2026-12-21",
+    "input_net": "in",
+    "name": "Marshall JCM800 Preamp (Guv'nor Board 1)",
+    "output_net": "out",
+    "supply_voltage": 18.0
+  },
+  "nets": [
+    {
+      "name": "0",
+      "pins": [
+        "R1.b",
+        "C2.b",
+        "R3.b",
+        "C3.b",
+        "U1B.in_pos",
+        "D1.cathode",
+        "D2.anode",
+        "VR3.ccw",
+        "VR5.ccw"
+      ]
+    },
+    {
+      "name": "in",
+      "pins": [
+        "R1.a",
+        "C1.a"
+      ]
+    },
+    {
+      "name": "n_bm_top",
+      "pins": [
+        "C9.b",
+        "VR2.ccw"
+      ]
+    },
+    {
+      "name": "n_clip",
+      "pins": [
+        "R7.b",
+        "D1.anode",
+        "D2.cathode",
+        "R8.a",
+        "C8.a"
+      ]
+    },
+    {
+      "name": "n_clip_r",
+      "pins": [
+        "C7.b",
+        "R7.a"
+      ]
+    },
+    {
+      "name": "n_fb1",
+      "pins": [
+        "U1A.in_neg",
+        "VR1.cw",
+        "VR1.wiper",
+        "C4.b",
+        "R4.a"
+      ]
+    },
+    {
+      "name": "n_fb1_c",
+      "pins": [
+        "R4.b",
+        "C3.a"
+      ]
+    },
+    {
+      "name": "n_g1",
+      "pins": [
+        "C1.b",
+        "R2.a"
+      ]
+    },
+    {
+      "name": "n_in1",
+      "pins": [
+        "R2.b",
+        "C2.a",
+        "R3.a",
+        "U1A.in_pos"
+      ]
+    },
+    {
+      "name": "n_in2",
+      "pins": [
+        "R5.b",
+        "U1B.in_neg",
+        "R6.a",
+        "C6.a"
+      ]
+    },
+    {
+      "name": "n_mid_cw",
+      "pins": [
+        "C10.b",
+        "VR2.cw",
+        "VR2.wiper",
+        "VR3.cw"
+      ]
+    },
+    {
+      "name": "n_mid_w",
+      "pins": [
+        "VR3.wiper",
+        "VR4.ccw"
+      ]
+    },
+    {
+      "name": "n_oa1",
+      "pins": [
+        "U1A.out",
+        "VR1.ccw",
+        "C4.a",
+        "C5.a"
+      ]
+    },
+    {
+      "name": "n_oa2",
+      "pins": [
+        "U1B.out",
+        "R6.b",
+        "C6.b",
+        "C7.a"
+      ]
+    },
+    {
+      "name": "n_slope",
+      "pins": [
+        "R8.b",
+        "C9.a",
+        "C10.a"
+      ]
+    },
+    {
+      "name": "n_st2_r",
+      "pins": [
+        "C5.b",
+        "R5.a"
+      ]
+    },
+    {
+      "name": "n_tr_cw",
+      "pins": [
+        "C8.b",
+        "VR4.cw"
+      ]
+    },
+    {
+      "name": "n_ts_out",
+      "pins": [
+        "VR4.wiper",
+        "VR5.cw"
+      ]
+    },
+    {
+      "name": "out",
+      "pins": [
+        "VR5.wiper"
+      ]
+    }
+  ]
+}

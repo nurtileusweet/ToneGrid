@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "name": "RC Tone & Diode Clipper",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "R1",
+      "type": "R",
+      "value": "4k7",
+      "pins": { "a": "in", "b": "n_fb" }
+    },
+    {
+      "id": "U1",
+      "type": "OpAmp",
+      "model": "TL072",
+      "gain": 100000,
+      "pins": { "in_pos": "in", "in_neg": "n_fb", "out": "n_amp" }
+    },
+    {
+      "id": "R2",
+      "type": "R",
+      "value": "10k",
+      "pins": { "a": "n_amp", "b": "n_clip" }
+    },
+    {
+      "id": "D1",
+      "type": "Diode",
+      "model": "1N4148",
+      "pins": { "anode": "n_clip", "cathode": "0" }
+    },
+    {
+      "id": "D2",
+      "type": "Diode",
+      "model": "LED",
+      "pins": { "anode": "0", "cathode": "n_clip" }
+    },
+    {
+      "id": "C1",
+      "type": "C",
+      "value": "47nF",
+      "pins": { "a": "n_clip", "b": "0" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Level",
+      "value": "100k",
+      "taper": "log",
+      "position": 0.7,
+      "pins": { "cw": "n_clip", "wiper": "out", "ccw": "0" }
+    }
+  ]
+}

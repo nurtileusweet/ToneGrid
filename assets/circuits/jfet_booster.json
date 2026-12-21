@@ -1,0 +1,60 @@
+{
+  "format_version": 1,
+  "name": "JFET Clean/Warm Booster (J201)",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "C_in",
+      "type": "C",
+      "value": "100nF",
+      "pins": { "a": "in", "b": "n_gate" }
+    },
+    {
+      "id": "R_g",
+      "type": "R",
+      "value": "1M",
+      "pins": { "a": "n_gate", "b": "0" }
+    },
+    {
+      "id": "Q1",
+      "type": "JFET",
+      "model": "J201",
+      "pins": { "d": "n_drain", "g": "n_gate", "s": "n_src" }
+    },
+    {
+      "id": "R_d",
+      "type": "R",
+      "value": "10k",
+      "pins": { "a": "vcc", "b": "n_drain" }
+    },
+    {
+      "id": "R_s",
+      "type": "R",
+      "value": "1k",
+      "pins": { "a": "n_src", "b": "0" }
+    },
+    {
+      "id": "C_s",
+      "type": "C",
+      "value": "22uF",
+      "pins": { "a": "n_src", "b": "0" }
+    },
+    {
+      "id": "C_out",
+      "type": "C",
+      "value": "100nF",
+      "pins": { "a": "n_drain", "b": "n_lvl" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Boost",
+      "value": "100k",
+      "taper": "log",
+      "position": 0.75,
+      "pins": { "cw": "n_lvl", "wiper": "out", "ccw": "0" }
+    }
+  ]
+}

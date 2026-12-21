@@ -1,0 +1,48 @@
+{
+  "format_version": 1,
+  "name": "Passive Bass/Treble Tone Stack",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "C_hi",
+      "type": "C",
+      "value": "4n7",
+      "pins": { "a": "in", "b": "n_hi" }
+    },
+    {
+      "id": "R_hi",
+      "type": "R",
+      "value": "39k",
+      "pins": { "a": "n_hi", "b": "0" }
+    },
+    {
+      "id": "R_lo",
+      "type": "R",
+      "value": "39k",
+      "pins": { "a": "in", "b": "n_lo" }
+    },
+    {
+      "id": "C_lo",
+      "type": "C",
+      "value": "10nF",
+      "pins": { "a": "n_lo", "b": "0" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Tone",
+      "value": "100k",
+      "taper": "linear",
+      "position": 0.5,
+      "pins": { "cw": "n_hi", "wiper": "out", "ccw": "n_lo" }
+    },
+    {
+      "id": "R_load",
+      "type": "R",
+      "value": "1M",
+      "pins": { "a": "out", "b": "0" }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "format_version": 1,
+  "name": "Marshall JCM800 (Guv'nor + LM386P)",
+  "supply_voltage": 12.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "22nF", "pins": {"a": "in", "b": "n_g1"}},
+    {"id": "R2", "type": "R", "value": "10k", "pins": {"a": "n_g1", "b": "n_in1"}},
+    {"id": "C2", "type": "C", "value": "220pF", "pins": {"a": "n_in1", "b": "0"}},
+    {"id": "R3", "type": "R", "value": "1M", "pins": {"a": "n_in1", "b": "0"}},
+
+    {"id": "U1A", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "n_in1", "in_neg": "n_fb1", "out": "n_oa1"}},
+    {"id": "VR1", "type": "Pot", "label": "Gain", "value": "100k", "taper": "log", "position": 0.70,
+     "pins": {"cw": "n_fb1", "wiper": "n_fb1", "ccw": "n_oa1"}},
+    {"id": "C4", "type": "C", "value": "100pF", "pins": {"a": "n_oa1", "b": "n_fb1"}},
+    {"id": "R4", "type": "R", "value": "2.2k", "pins": {"a": "n_fb1", "b": "n_fb1_c"}},
+    {"id": "C3", "type": "C", "value": "100nF", "pins": {"a": "n_fb1_c", "b": "0"}},
+
+    {"id": "C5", "type": "C", "value": "10nF", "pins": {"a": "n_oa1", "b": "n_st2_r"}},
+    {"id": "R5", "type": "R", "value": "10k", "pins": {"a": "n_st2_r", "b": "n_in2"}},
+    {"id": "U1B", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "0", "in_neg": "n_in2", "out": "n_oa2"}},
+    {"id": "R6", "type": "R", "value": "680k", "pins": {"a": "n_in2", "b": "n_oa2"}},
+    {"id": "C6", "type": "C", "value": "120pF", "pins": {"a": "n_in2", "b": "n_oa2"}},
+
+    {"id": "C7", "type": "C", "value": "220nF", "pins": {"a": "n_oa2", "b": "n_clip_r"}},
+    {"id": "R7", "type": "R", "value": "1k", "pins": {"a": "n_clip_r", "b": "n_clip"}},
+    {"id": "D1", "type": "Diode", "model": "LED", "pins": {"anode": "n_clip", "cathode": "0"}},
+    {"id": "D2", "type": "Diode", "model": "LED", "pins": {"anode": "0", "cathode": "n_clip"}},
+
+    {"id": "R8", "type": "R", "value": "39k", "pins": {"a": "n_clip", "b": "n_slope"}},
+    {"id": "C8", "type": "C", "value": "470pF", "pins": {"a": "n_clip", "b": "n_tr_cw"}},
+    {"id": "C9", "type": "C", "value": "22nF", "pins": {"a": "n_slope", "b": "n_bm_top"}},
+    {"id": "C10", "type": "C", "value": "22nF", "pins": {"a": "n_slope", "b": "n_mid_cw"}},
+    {"id": "VR2", "type": "Pot", "label": "Bass", "value": "100k", "taper": "log", "position": 0.55,
+     "pins": {"cw": "n_mid_cw", "wiper": "n_mid_cw", "ccw": "n_bm_top"}},
+    {"id": "VR3", "type": "Pot", "label": "Middle", "value": "25k", "taper": "linear", "position": 0.60,
+     "pins": {"cw": "n_mid_cw", "wiper": "n_mid_w", "ccw": "0"}},
+    {"id": "VR4", "type": "Pot", "label": "Treble", "value": "100k", "taper": "linear", "position": 0.60,
+     "pins": {"cw": "n_tr_cw", "wiper": "n_ts_out", "ccw": "n_mid_w"}},
+
+    {"id": "VR5", "type": "Pot", "label": "Level", "value": "100k", "taper": "log", "position": 0.60,
+     "pins": {"cw": "n_ts_out", "wiper": "n_send", "ccw": "0"}},
+
+    {"id": "R9", "type": "R", "value": "100k", "pins": {"a": "n_send", "b": "n_lm_pot"}},
+    {"id": "VR6", "type": "Pot", "label": "Master", "value": "10k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_lm_pot", "wiper": "n_lm_in", "ccw": "0"}},
+    {"id": "U2", "type": "OpAmp", "model": "LM386", "gain": 20,
+     "pins": {"in_pos": "n_lm_in", "in_neg": "0", "out": "n_pwr"}},
+    {"id": "R10", "type": "R", "value": "10R", "pins": {"a": "n_pwr", "b": "n_zob"}},
+    {"id": "C11", "type": "C", "value": "47nF", "pins": {"a": "n_zob", "b": "0"}},
+    {"id": "C12", "type": "C", "value": "220uF", "pins": {"a": "n_pwr", "b": "out"}},
+    {"id": "R11", "type": "R", "value": "1k", "pins": {"a": "out", "b": "0"}}
+  ]
+}

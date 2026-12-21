@@ -1,0 +1,30 @@
+# Build artifacts & compiled binaries
+build/
+out/
+ToneGrid_Portable/
+ToneGrid_Portable.zip
+ToneGrid.lnk
+.vs/
+third_party/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.log
+*.tmp
+*.user
+*.suo
+*.sln
+*.vcxproj*
+*.filters
+CMakeUserPresets.json
+compile_commands.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

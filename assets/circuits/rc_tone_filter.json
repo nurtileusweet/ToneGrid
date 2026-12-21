@@ -1,0 +1,36 @@
+{
+  "format_version": 1,
+  "name": "RC Low-Pass Tone Filter",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "R1",
+      "type": "R",
+      "value": "2k2",
+      "pins": { "a": "in", "b": "n_pot" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Tone",
+      "value": "50k",
+      "taper": "log",
+      "position": 0.7,
+      "pins": { "cw": "n_pot", "wiper": "out", "ccw": "out" }
+    },
+    {
+      "id": "C1",
+      "type": "C",
+      "value": "10nF",
+      "pins": { "a": "out", "b": "0" }
+    },
+    {
+      "id": "R2",
+      "type": "R",
+      "value": "1M",
+      "pins": { "a": "out", "b": "0" }
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "format_version": 1,
+  "name": "LPB-1 BJT Booster (2N5088)",
+  "input_node": "in",
+  "output_node": "out",
+  "supply_voltage": 9.0,
+  "components": [
+    {
+      "id": "C_in",
+      "type": "C",
+      "value": "100nF",
+      "pins": { "a": "in", "b": "n_base" }
+    },
+    {
+      "id": "R_b1",
+      "type": "R",
+      "value": "430k",
+      "pins": { "a": "vcc", "b": "n_base" }
+    },
+    {
+      "id": "R_b2",
+      "type": "R",
+      "value": "43k",
+      "pins": { "a": "n_base", "b": "0" }
+    },
+    {
+      "id": "Q1",
+      "type": "BJT",
+      "model": "2N5088",
+      "polarity": "NPN",
+      "pins": { "c": "n_col", "b": "n_base", "e": "n_em" }
+    },
+    {
+      "id": "R_c",
+      "type": "R",
+      "value": "10k",
+      "pins": { "a": "vcc", "b": "n_col" }
+    },
+    {
+      "id": "R_e",
+      "type": "R",
+      "value": "390R",
+      "pins": { "a": "n_em", "b": "0" }
+    },
+    {
+      "id": "C_out",
+      "type": "C",
+      "value": "100nF",
+      "pins": { "a": "n_col", "b": "n_lvl" }
+    },
+    {
+      "id": "VR1",
+      "type": "Pot",
+      "label": "Boost",
+      "value": "100k",
+      "taper": "log",
+      "position": 0.7,
+      "pins": { "cw": "n_lvl", "wiper": "out", "ccw": "0" }
+    }
+  ]
+}

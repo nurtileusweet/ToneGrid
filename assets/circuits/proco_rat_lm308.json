@@ -1,0 +1,28 @@
+{
+  "format_version": 1,
+  "name": "ProCo Rat Distortion (LM308)",
+  "supply_voltage": 9.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "C1", "type": "C", "value": "22nF", "pins": {"a": "in", "b": "n_in"}},
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "n_in", "b": "0"}},
+    {"id": "U1", "type": "OpAmp", "model": "LM308", "pins": {"in_pos": "n_in", "in_neg": "n_fb", "out": "n_oa"}},
+    {"id": "VR1", "type": "Pot", "label": "Distortion", "value": "100k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_oa", "wiper": "n_fb", "ccw": "n_fb"}},
+    {"id": "R2", "type": "R", "value": "560R", "pins": {"a": "n_fb", "b": "n_g1"}},
+    {"id": "C2", "type": "C", "value": "4.7uF", "pins": {"a": "n_g1", "b": "0"}},
+    {"id": "R3", "type": "R", "value": "47R", "pins": {"a": "n_fb", "b": "n_g2"}},
+    {"id": "C3", "type": "C", "value": "2.2uF", "pins": {"a": "n_g2", "b": "0"}},
+    {"id": "C4", "type": "C", "value": "4.7uF", "pins": {"a": "n_oa", "b": "n_clip_r"}},
+    {"id": "R4", "type": "R", "value": "1k", "pins": {"a": "n_clip_r", "b": "n_clip"}},
+    {"id": "D1", "type": "Diode", "model": "1N4148", "pins": {"anode": "n_clip", "cathode": "0"}},
+    {"id": "D2", "type": "Diode", "model": "1N4148", "pins": {"anode": "0", "cathode": "n_clip"}},
+    {"id": "R5", "type": "R", "value": "1.5k", "pins": {"a": "n_clip", "b": "n_flt_in"}},
+    {"id": "VR2", "type": "Pot", "label": "Filter", "value": "100k", "taper": "log", "position": 0.35,
+     "pins": {"cw": "n_flt_in", "wiper": "n_flt", "ccw": "n_flt"}},
+    {"id": "C5", "type": "C", "value": "3.3nF", "pins": {"a": "n_flt", "b": "0"}},
+    {"id": "VR3", "type": "Pot", "label": "Volume", "value": "100k", "taper": "log", "position": 0.7,
+     "pins": {"cw": "n_flt", "wiper": "out", "ccw": "0"}}
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "ics": [
+    {
+      "model": "TL072",
+      "category": "Dual JFET Op-Amp",
+      "package": "DIP-8",
+      "description": "Low-noise JFET-input dual operational amplifier widely used in boutique overdrives and buffers.",
+      "open_loop_gain": 200000,
+      "rail_headroom_v": 1.5,
+      "input_impedance_ohm": 1e12,
+      "output_impedance_ohm": 50,
+      "pins": [
+        {"number": 1, "name": "OUT A",    "role": "output_a",   "description": "Channel A Output"},
+        {"number": 2, "name": "IN- A",    "role": "in_neg_a",   "description": "Channel A Inverting Input"},
+        {"number": 3, "name": "IN+ A",    "role": "in_pos_a",   "description": "Channel A Non-Inverting Input"},
+        {"number": 4, "name": "V- / GND", "role": "v_neg",      "description": "Negative Supply / Ground"},
+        {"number": 5, "name": "IN+ B",    "role": "in_pos_b",   "description": "Channel B Non-Inverting Input"},
+        {"number": 6, "name": "IN- B",    "role": "in_neg_b",   "description": "Channel B Inverting Input"},
+        {"number": 7, "name": "OUT B",    "role": "output_b",   "description": "Channel B Output"},
+        {"number": 8, "name": "V+ / VCC", "role": "v_pos",      "description": "Positive Supply (+9V)"}
+      ]
+    },
+    {
+      "model": "JRC4558",
+      "category": "Dual Bipolar Op-Amp",
+      "package": "DIP-8",
+      "description": "Classic Tube Screamer TS808 dual op-amp with warm midrange voice and smooth rail saturation.",
+      "open_loop_gain": 100000,
+      "rail_headroom_v": 1.2,
+      "input_impedance_ohm": 5e6,
+      "output_impedance_ohm": 75,
+      "pins": [
+        {"number": 1, "name": "OUT A",    "role": "output_a",   "description": "Channel A Output"},
+        {"number": 2, "name": "IN- A",    "role": "in_neg_a",   "description": "Channel A Inverting Input"},
+        {"number": 3, "name": "IN+ A",    "role": "in_pos_a",   "description": "Channel A Non-Inverting Input"},
+        {"number": 4, "name": "V- / GND", "role": "v_neg",      "description": "Negative Supply / Ground"},
+        {"number": 5, "name": "IN+ B",    "role": "in_pos_b",   "description": "Channel B Non-Inverting Input"},
+        {"number": 6, "name": "IN- B",    "role": "in_neg_b",   "description": "Channel B Inverting Input"},
+        {"number": 7, "name": "OUT B",    "role": "output_b",   "description": "Channel B Output"},
+        {"number": 8, "name": "V+ / VCC", "role": "v_pos",      "description": "Positive Supply (+9V)"}
+      ]
+    },
+    {
+      "model": "NE5532",
+      "category": "Dual Low-Noise Op-Amp",
+      "package": "DIP-8",
+      "description": "High-drive studio-grade dual op-amp with low distortion and strong output current.",
+      "open_loop_gain": 100000,
+      "rail_headroom_v": 1.4,
+      "input_impedance_ohm": 3e5,
+      "output_impedance_ohm": 30,
+      "pins": [
+        {"number": 1, "name": "OUT A",    "role": "output_a",   "description": "Channel A Output"},
+        {"number": 2, "name": "IN- A",    "role": "in_neg_a",   "description": "Channel A Inverting Input"},
+        {"number": 3, "name": "IN+ A",    "role": "in_pos_a",   "description": "Channel A Non-Inverting Input"},
+        {"number": 4, "name": "V- / GND", "role": "v_neg",      "description": "Negative Supply / Ground"},
+        {"number": 5, "name": "IN+ B",    "role": "in_pos_b",   "description": "Channel B Non-Inverting Input"},
+        {"number": 6, "name": "IN- B",    "role": "in_neg_b",   "description": "Channel B Inverting Input"},
+        {"number": 7, "name": "OUT B",    "role": "output_b",   "description": "Channel B Output"},
+        {"number": 8, "name": "V+ / VCC", "role": "v_pos",      "description": "Positive Supply (+9V)"}
+      ]
+    },
+    {
+      "model": "LM741",
+      "category": "Single Classic Op-Amp",
+      "package": "DIP-8",
+      "description": "Iconic single general-purpose operational amplifier used in MXR Distortion+ and DOD 250.",
+      "open_loop_gain": 200000,
+      "rail_headroom_v": 1.5,
+      "input_impedance_ohm": 2e6,
+      "output_impedance_ohm": 75,
+      "pins": [
+        {"number": 1, "name": "OFFSET N1", "role": "nc",        "description": "Offset Null 1"},
+        {"number": 2, "name": "IN-",       "role": "in_neg_a",  "description": "Inverting Input"},
+        {"number": 3, "name": "IN+",       "role": "in_pos_a",  "description": "Non-Inverting Input"},
+        {"number": 4, "name": "V- / GND",  "role": "v_neg",     "description": "Negative Supply / Ground"},
+        {"number": 5, "name": "OFFSET N2", "role": "nc",        "description": "Offset Null 2"},
+        {"number": 6, "name": "OUT",       "role": "output_a",  "description": "Op-Amp Output"},
+        {"number": 7, "name": "V+ / VCC",  "role": "v_pos",     "description": "Positive Supply (+9V)"},
+        {"number": 8, "name": "NC",        "role": "nc",        "description": "No Connection"}
+      ]
+    },
+    {
+      "model": "LM308",
+      "category": "Single Precision Op-Amp",
+      "package": "DIP-8",
+      "description": "Legendary ProCo Rat op-amp with slow slew-rate character and gritty harmonic breakup.",
+      "open_loop_gain": 300000,
+      "rail_headroom_v": 1.3,
+      "input_impedance_ohm": 4e7,
+      "output_impedance_ohm": 80,
+      "pins": [
+        {"number": 1, "name": "COMP 1",   "role": "nc",        "description": "External Compensation Pin 1 (30pF to Pin 8)"},
+        {"number": 2, "name": "IN-",      "role": "in_neg_a",  "description": "Inverting Input"},
+        {"number": 3, "name": "IN+",      "role": "in_pos_a",  "description": "Non-Inverting Input"},
+        {"number": 4, "name": "V- / GND", "role": "v_neg",     "description": "Negative Supply / Ground"},
+        {"number": 5, "name": "NC",       "role": "nc",        "description": "No Connection"},
+        {"number": 6, "name": "OUT",      "role": "output_a",  "description": "Op-Amp Output"},
+        {"number": 7, "name": "V+ / VCC", "role": "v_pos",     "description": "Positive Supply (+9V)"},
+        {"number": 8, "name": "COMP 2",   "role": "nc",        "description": "External Compensation Pin 2 (30pF to Pin 1)"}
+      ]
+    },
+    {
+      "model": "LM386",
+      "category": "Low-Voltage Power Amp",
+      "package": "DIP-8",
+      "description": "Self-contained 9V audio power amplifier IC (20x to 200x gain) used in Ruby & Smoky mini-amps.",
+      "open_loop_gain": 20,
+      "rail_headroom_v": 0.8,
+      "input_impedance_ohm": 50000,
+      "output_impedance_ohm": 8,
+      "pins": [
+        {"number": 1, "name": "GAIN 1",   "role": "gain_1",    "description": "Internal Gain Set (open=20x, cap to Pin 8=200x)"},
+        {"number": 2, "name": "IN-",      "role": "in_neg_a",  "description": "Inverting Input (usually grounded)"},
+        {"number": 3, "name": "IN+",      "role": "in_pos_a",  "description": "Non-Inverting Audio Input (50k internal to GND)"},
+        {"number": 4, "name": "GND",      "role": "v_neg",     "description": "Ground (0V)"},
+        {"number": 5, "name": "VOUT",     "role": "output_a",  "description": "Power Speaker Output (biased at Vcc/2)"},
+        {"number": 6, "name": "VS (+9V)", "role": "v_pos",     "description": "Positive Supply (+4V to +12V)"},
+        {"number": 7, "name": "BYPASS",   "role": "nc",        "description": "Internal Supply Decoupling Bypass"},
+        {"number": 8, "name": "GAIN 8",   "role": "gain_8",    "description": "Internal Gain Set (connect to Pin 1 for 200x)"}
+      ]
+    }
+  ]
+}
