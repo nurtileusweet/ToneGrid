@@ -53,6 +53,7 @@ struct SchematicViewport {
 struct SchematicEditResult {
     bool project_mutated = false; // Electrical or topology edit -> rebuild SPICE & board
     int dropped_catalog_index = -1;
+    int dropped_template_index = -1;
     float dropped_gx = 0.0f;
     float dropped_gy = 0.0f;
     std::string deleted_component_id;

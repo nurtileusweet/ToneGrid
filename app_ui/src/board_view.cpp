@@ -788,6 +788,11 @@ CanvasEditResult draw_interactive_board_canvas(
                     dl->AddCircleFilled(ImVec2(body_cx, body_cy), 14.5f * viewport.zoom, IM_COL32(36, 122, 148, 255), 24);
                     dl->AddCircle(ImVec2(body_cx, body_cy), 14.5f * viewport.zoom, IM_COL32(126, 218, 238, 255), 24, 1.6f);
                     dl->AddLine(ImVec2(body_cx, body_cy), ImVec2(body_cx + 7.0f * viewport.zoom, body_cy - 7.0f * viewport.zoom), IM_COL32(245, 248, 255, 255), 2.2f);
+                } else if (comp.type == "Triode") {
+                    // Glowing amber vacuum tube socket body
+                    dl->AddCircleFilled(ImVec2(body_cx, body_cy), 15.5f * viewport.zoom, IM_COL32(42, 32, 24, 245), 24);
+                    dl->AddCircleFilled(ImVec2(body_cx, body_cy), 9.0f * viewport.zoom, IM_COL32(245, 158, 11, 145), 20);
+                    dl->AddCircle(ImVec2(body_cx, body_cy), 15.5f * viewport.zoom, IM_COL32(251, 191, 36, 235), 24, 1.8f);
                 } else {
                     // TO-92 BJT / JFET D-shaped body
                     dl->AddCircleFilled(ImVec2(body_cx, body_cy), 10.5f * viewport.zoom, IM_COL32(30, 34, 42, 255), 18);

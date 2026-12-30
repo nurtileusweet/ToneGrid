@@ -109,14 +109,15 @@ double stripboard_row_cost(
     return cost;
 }
 
-// Builds a validated Stripboard layout from an SA-optimized row order.
-// If enable_track_cut_packing is true, merges non-overlapping left/right nets onto shared rows
-// separated by an explicit track cut to shrink vertical height.
+// Builds a validated enclosure-ready Stripboard layout using SA row optimization +
+// TRUE 2D VERTICAL COLUMN-STACKING (components with non-overlapping row spans share columns,
+// yielding compact square-ish boards that fit real 1590B / 1590BB pedal enclosures!).
 bool build_stripboard_variant(
     const LayoutNetlist& netlist,
     int sa_iterations,
     std::uint32_t seed,
     bool enable_track_cut_packing,
+    int min_packed_rows,
     int col_spacing,
     int min_columns,
     int min_rows,
@@ -207,7 +208,10 @@ bool build_stripboard_variant(
         }
     }
 
-    // 3. Assign initial columns per component (handling multiple pins on the same row cleanly).
+    // 3. TRUE 2D VERTICAL COLUMN-STACKING:
+    //    Components with disjoint vertical [min_r, max_r] intervals share the same column!
+    //    This shrinks stripboard width by ~2.5x so even complex pedals (JCM800, Big Muff)
+    //    fit cleanly inside standard 1590B / 1590BB pedal enclosures!
     struct PendingComp {
         std::size_t spec_idx = 0;
         std::vector<GridPos> pin_positions;
@@ -225,60 +229,108 @@ bool build_stripboard_variant(
         }
     };
 
+    // Per-column list of occupied vertical row intervals [r_lo, r_hi]
+    std::unordered_map<int, std::vector<std::pair<int, int>>> col_intervals;
+    auto interval_fits = [&](int col, int r_lo, int r_hi) -> bool {
+        auto it = col_intervals.find(col);
+        if (it == col_intervals.end()) return true;
+        for (const auto& [a, b] : it->second) {
+            if (!(r_hi < a || r_lo > b)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto occupy_interval = [&](int col, int r_lo, int r_hi) {
+        col_intervals[col].push_back({r_lo, r_hi});
+    };
+
     // Reserve column 1 for left-side external terminals ("in", "0", "vcc"); right side for "out".
     std::vector<std::pair<std::string, GridPos>> pending_terms;
     for (const auto& ext : netlist.external_nets) {
         if (ext != "out") {
             const int r = net_to_row.at(ext);
             pending_terms.push_back({ext, {1, r}});
+            occupy_interval(1, r, r);
             record_net_col(ext, 1);
         }
     }
 
-    int cur_col = 3;
+    int max_used_board_col = 2;
+    const int step_c = std::max(1, col_spacing);
     std::vector<PendingComp> pending_comps;
     pending_comps.reserve(comp_order.size());
 
     for (std::size_t idx : comp_order) {
         const auto& spec = netlist.components[idx];
-        PendingComp pc{.spec_idx = idx, .pin_positions = {}};
-        std::unordered_map<int, int> row_next_col;
-        int max_used_col = cur_col;
-
+        // Determine relative column offset per pin (normally 0; +1 if two pins share the same row)
+        std::vector<int> pin_rows;
+        std::vector<int> pin_dc;
+        pin_rows.reserve(spec.pins.size());
+        pin_dc.reserve(spec.pins.size());
+        std::unordered_map<int, int> row_dup_count;
+        int comp_width = 1;
+        int r_lo = std::numeric_limits<int>::max();
+        int r_hi = std::numeric_limits<int>::min();
         for (const auto& p : spec.pins) {
             const int r = net_to_row.at(p.net_name);
-            int c = cur_col;
-            if (auto it = row_next_col.find(r); it != row_next_col.end()) {
-                c = it->second;
+            const int dc = row_dup_count[r]++;
+            pin_rows.push_back(r);
+            pin_dc.push_back(dc);
+            comp_width = std::max(comp_width, dc + 1);
+            r_lo = std::min(r_lo, r);
+            r_hi = std::max(r_hi, r);
+        }
+
+        // Search leftmost valid column starting from col 3 (stepped by col_spacing)
+        int chosen_col = 3;
+        for (int c = 3; c < 400; c += step_c) {
+            bool ok = true;
+            for (int w = 0; w < comp_width; ++w) {
+                if (!interval_fits(c + w, r_lo, r_hi)) {
+                    ok = false;
+                    break;
+                }
             }
-            row_next_col[r] = c + 1;
-            max_used_col = std::max(max_used_col, c);
-            pc.pin_positions.push_back({c, r});
-            record_net_col(p.net_name, c);
+            if (ok) {
+                chosen_col = c;
+                break;
+            }
+        }
+
+        PendingComp pc{.spec_idx = idx, .pin_positions = {}};
+        for (std::size_t pi = 0; pi < spec.pins.size(); ++pi) {
+            const int col = chosen_col + pin_dc[pi];
+            const int r = pin_rows[pi];
+            pc.pin_positions.push_back({col, r});
+            record_net_col(spec.pins[pi].net_name, col);
+            max_used_board_col = std::max(max_used_board_col, col);
+        }
+        for (int w = 0; w < comp_width; ++w) {
+            occupy_interval(chosen_col + w, r_lo, r_hi);
         }
         pending_comps.push_back(std::move(pc));
-        cur_col = max_used_col + std::max(1, col_spacing);
     }
 
     // Place "out" terminal on the right edge of the circuit
+    int cur_col = max_used_board_col + 2;
     for (const auto& ext : netlist.external_nets) {
         if (ext == "out") {
             const int r = net_to_row.at(ext);
-            const int out_col = cur_col;
-            pending_terms.push_back({ext, {out_col, r}});
-            record_net_col(ext, out_col);
-            cur_col = out_col + 1;
+            pending_terms.push_back({ext, {cur_col, r}});
+            record_net_col(ext, cur_col);
+            cur_col += 1;
         }
     }
 
-    // 4. Optional Track-Cut Row Packing: merge pairs of nets whose [min_col, max_col] intervals
-    //    have >= 2 columns of separation so a single track cut cleanly isolates them on one strip!
+    // 4. Optional Enclosure-Aware Track-Cut Row Packing:
+    //    Merges non-overlapping left/right nets onto shared rows ONLY when total rows exceed
+    //    `min_packed_rows` (so we never squash a pedal into an awkward 5-row skinny ruler!).
     std::vector<int> row_remap(nets.size());
     std::iota(row_remap.begin(), row_remap.end(), 0);
     std::vector<GridPos> cuts;
 
-    if (enable_track_cut_packing && nets.size() >= 3) {
-        // Order rows by assigned row index
+    if (enable_track_cut_packing && static_cast<int>(nets.size()) > std::max(3, min_packed_rows)) {
         std::vector<std::string> row_to_net(nets.size());
         for (const auto& n : nets) {
             row_to_net[static_cast<std::size_t>(net_to_row.at(n))] = n;
@@ -297,8 +349,9 @@ bool build_stripboard_variant(
             const int n_max = net_max_col.contains(net) ? net_max_col[net] : 0;
 
             int target_packed_row = -1;
-            // Don't pack ground or vcc rails (keeping power rails uncut is best practice)
-            if (!is_ground_net(net) && !is_vcc_net(net)) {
+            // Only start packing once we've filled at least `min_packed_rows` rows (gives square 1590B aspect!)
+            if (static_cast<int>(packed_rows.size()) >= min_packed_rows &&
+                !is_ground_net(net) && !is_vcc_net(net)) {
                 for (std::size_t pr = 0; pr < packed_rows.size(); ++pr) {
                     bool fits = true;
                     for (const auto& seg : packed_rows[pr]) {
@@ -306,7 +359,6 @@ bool build_stripboard_variant(
                             fits = false;
                             break;
                         }
-                        // Need at least 1 empty hole between intervals for the track cut!
                         if (!(n_max + 2 <= seg.min_c || seg.max_c + 2 <= n_min)) {
                             fits = false;
                             break;
@@ -445,7 +497,7 @@ bool is_rigid_ic(const LayoutComponentSpec& spec) {
 
 bool is_rigid_3pin(const LayoutComponentSpec& spec) {
     return spec.type == "Pot" || spec.type == "BJT" || spec.type == "Bjt" ||
-           spec.type == "JFET" || spec.type == "Jfet";
+           spec.type == "JFET" || spec.type == "Jfet" || spec.type == "Triode";
 }
 
 // Builds a realistic, validated Breadboard layout:
@@ -816,6 +868,10 @@ bool build_breadboard_variant(
                     if (pname == "e") return 0;
                     if (pname == "b") return 1;
                     if (pname == "c") return 2;
+                } else if (spec.type == "Triode") {
+                    if (pname == "p") return 0;
+                    if (pname == "g") return 1;
+                    if (pname == "k") return 2;
                 } else {
                     if (pname == "d") return 0;
                     if (pname == "s") return 1;
@@ -931,6 +987,7 @@ std::vector<LayoutCandidate> auto_route_netlist(
         struct StripConfig {
             const char* name;
             bool pack_cuts;
+            int min_packed_rows;
             int col_spacing;
             int min_cols;
             int min_rows;
@@ -939,23 +996,23 @@ std::vector<LayoutCandidate> auto_route_netlist(
 
         std::vector<StripConfig> configs;
         switch (options.stripboard_style) {
-        case StripboardStyle::CompactPacked:
-            configs.push_back({"Compact (Track-Cut Packed)", true, 1, options.min_columns, options.min_rows, 0});
+        case StripboardStyle::Pedal1590B:
+            configs.push_back({"1590B Pedal (Compact Square)", true, 12, 1, options.min_columns, options.min_rows, 0});
             break;
-        case StripboardStyle::AllNetsNoCuts:
-            configs.push_back({"Multi-Row (All Nets, 0 Cuts)", false, 1, options.min_columns, std::max(10, options.min_rows), 101});
+        case StripboardStyle::Pedal1590BB:
+            configs.push_back({"1590BB Pedal (0 Cuts, Stacked)", false, 0, 1, options.min_columns, options.min_rows, 101});
             break;
-        case StripboardStyle::LongSpaced:
-            configs.push_back({"Long / Wide (Spaced x2)", false, 2, std::max(36, options.min_columns), std::max(10, options.min_rows), 202});
+        case StripboardStyle::CompactCuts:
+            configs.push_back({"Mini (Max Cuts + Stacked)", true, 8, 1, options.min_columns, options.min_rows, 202});
             break;
-        case StripboardStyle::LargeBoard:
-            configs.push_back({"Large Board (16+ Rows x 44+ Cols)", false, 2, std::max(44, options.min_columns), std::max(16, options.min_rows), 303});
+        case StripboardStyle::SpacedEasy:
+            configs.push_back({"Easy-Solder (Spaced x2)", false, 0, 2, options.min_columns, options.min_rows, 303});
             break;
         case StripboardStyle::Auto:
         default:
-            configs.push_back({"Compact (Track-Cut Packed)", true, 1, options.min_columns, options.min_rows, 0});
-            configs.push_back({"Multi-Row (0 Cuts / 1 Strip per Net)", false, 1, options.min_columns, options.min_rows, 101});
-            configs.push_back({"Long / Easy-Solder (Spaced x2)", false, 2, options.min_columns, options.min_rows, 202});
+            configs.push_back({"1590B Pedal (Compact Square)", true, 12, 1, options.min_columns, options.min_rows, 0});
+            configs.push_back({"1590BB Pedal (0 Cuts, Stacked)", false, 0, 1, options.min_columns, options.min_rows, 101});
+            configs.push_back({"Easy-Solder (Spaced x2)", false, 0, 2, options.min_columns, options.min_rows, 202});
             break;
         }
 
@@ -966,6 +1023,7 @@ std::vector<LayoutCandidate> auto_route_netlist(
                     options.sa_iterations,
                     options.seed + cfg.seed_offset,
                     cfg.pack_cuts,
+                    cfg.min_packed_rows,
                     cfg.col_spacing,
                     cfg.min_cols,
                     cfg.min_rows,

@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "board_view.hpp"
+#include "circuit_templates.hpp"
 #include "component_catalog.hpp"
 #include "ic_database.hpp"
 #include "theme.hpp"
@@ -99,6 +100,14 @@ ImVec2 component_pin_local_offset(
         if (pin_idx == 0) return ImVec2(1.0f, -2.0f);
         if (pin_idx == 1) return ImVec2(-2.0f, 0.0f);
         return ImVec2(1.0f, 2.0f);
+    }
+    if (comp.type == "Triode") {
+        if (pname == "g") return ImVec2(-2.0f, 0.0f);
+        if (pname == "p") return ImVec2(0.0f, -2.0f);
+        if (pname == "k") return ImVec2(0.0f, 2.0f);
+        if (pin_idx == 0) return ImVec2(0.0f, -2.0f);
+        if (pin_idx == 1) return ImVec2(-2.0f, 0.0f);
+        return ImVec2(0.0f, 2.0f);
     }
     return ImVec2(static_cast<float>(pin_idx) * 2.0f - 1.0f, 0.0f);
 }
@@ -364,6 +373,24 @@ void draw_schematic_symbol(
         dl->AddLine(pt(1.0f, -0.75f), pt(1.0f, -2.0f), ink, lw);
         dl->AddLine(pt(-0.25f, 0.75f), pt(1.0f, 0.75f), ink, lw);
         dl->AddLine(pt(1.0f, 0.75f), pt(1.0f, 2.0f), ink, lw);
+    } else if (comp.type == "Triode") {
+        // Classic IEEE Vacuum Tube Triode symbol: glass envelope circle + plate bar + dashed grid + cathode
+        const ImU32 glow = paper_mode ? IM_COL32(245, 158, 11, 48) : IM_COL32(251, 146, 60, 42);
+        dl->AddCircleFilled(center, 1.38f * grid_px, glow, 28);
+        dl->AddCircle(center, 1.38f * grid_px, ink, 28, lw);
+        // Plate (top): vertical lead + horizontal plate bar
+        dl->AddLine(pt(0.0f, -2.0f), pt(0.0f, -0.62f), ink, lw);
+        dl->AddLine(pt(-0.62f, -0.62f), pt(0.62f, -0.62f), ink, lw * 1.45f);
+        // Control grid (left): dashed horizontal grid line
+        dl->AddLine(pt(-2.0f, 0.0f), pt(-0.68f, 0.0f), ink, lw);
+        dl->AddLine(pt(-0.55f, 0.0f), pt(-0.22f, 0.0f), ink, lw);
+        dl->AddLine(pt(-0.08f, 0.0f), pt(0.25f, 0.0f), ink, lw);
+        dl->AddLine(pt(0.38f, 0.0f), pt(0.65f, 0.0f), ink, lw);
+        // Cathode (bottom): bent cathode bracket + lead down
+        dl->AddLine(pt(-0.55f, 0.65f), pt(0.55f, 0.65f), ink, lw * 1.25f);
+        dl->AddLine(pt(-0.55f, 0.65f), pt(-0.72f, 0.88f), ink, lw);
+        dl->AddLine(pt(0.55f, 0.65f), pt(0.72f, 0.88f), ink, lw);
+        dl->AddLine(pt(0.0f, 0.65f), pt(0.0f, 2.0f), ink, lw);
     } else {
         dl->AddRect(pt(-1.0f, -0.7f), pt(1.0f, 0.7f), ink, 3.0f, 0, lw);
     }
@@ -603,12 +630,21 @@ SchematicEditResult draw_interactive_schematic_canvas(
     const float grid_px = kBaseGridPx * viewport.zoom;
     const ImVec2 origin(canvas_min.x + viewport.pan.x, canvas_min.y + viewport.pan.y);
 
-    // 2. Drag-and-drop from Left Component Catalog
+    // 2. Drag-and-drop from Left Component Catalog OR Templates Library
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kCatalogDragDropPayload)) {
             if (payload->DataSize == sizeof(int)) {
                 const ImVec2 gpos = screen_to_grid(origin, mouse, grid_px);
                 edit.dropped_catalog_index = *static_cast<const int*>(payload->Data);
+                edit.dropped_gx = std::round(gpos.x);
+                edit.dropped_gy = std::round(gpos.y);
+                edit.project_mutated = true;
+            }
+        }
+        if (const ImGuiPayload* tpayload = ImGui::AcceptDragDropPayload(kTemplateDragDropPayload)) {
+            if (tpayload->DataSize == sizeof(int)) {
+                const ImVec2 gpos = screen_to_grid(origin, mouse, grid_px);
+                edit.dropped_template_index = *static_cast<const int*>(tpayload->Data);
                 edit.dropped_gx = std::round(gpos.x);
                 edit.dropped_gy = std::round(gpos.y);
                 edit.project_mutated = true;

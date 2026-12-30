@@ -56,6 +56,8 @@ const std::vector<CatalogPart>& component_catalog() {
         {"diode_ge", "1N34A Germanium", "Soft Vintage Clip", "Diode", "1N34A", "DO-7", "D", PartCategory::Semiconductors},
         {"bjt_npn", "2N5088 NPN", "High-Gain BJT", "BJT", "2N5088", "TO-92", "Q", PartCategory::Semiconductors},
         {"jfet_n", "J201 JFET", "Tube-Like N-JFET", "JFET", "J201", "TO-92", "Q", PartCategory::Semiconductors},
+        {"tube_12ax7", "12AX7 Triode", "High-Gain Tube", "Triode", "12AX7", "NOVAL-9", "V", PartCategory::Semiconductors},
+        {"tube_12au7", "12AU7 Triode", "12V/Warm Tube", "Triode", "12AU7", "NOVAL-9", "V", PartCategory::Semiconductors},
 
         // ICs (DIP-8)
         {"ic_tl072", "TL072", "DIP-8 Dual Op-Amp", "OpAmp", "TL072", "DIP-8", "U", PartCategory::ICs},
@@ -203,6 +205,18 @@ void draw_component_thumbnail(
         // Pin 1 notch on left edge & dot at bottom-left
         dl->AddCircleFilled(ImVec2(b0.x + 1.0f, c.y), 4.0f, IM_COL32(58, 64, 76, 255), 12);
         dl->AddCircleFilled(ImVec2(b0.x + 5.0f, b1.y - 4.0f), 2.0f, IM_COL32(225, 230, 240, 255), 10);
+    } else if (type == "Triode") {
+        // Glowing glass vacuum tube miniature
+        for (int i = -1; i <= 1; ++i) {
+            const float px = c.x + static_cast<float>(i) * 5.0f;
+            dl->AddLine(ImVec2(px, c.y + 8.0f), ImVec2(px, p_max.y - 3.0f), IM_COL32(204, 210, 222, 255), 1.8f);
+        }
+        dl->AddCircleFilled(ImVec2(c.x, c.y - 2.0f), 11.5f, IM_COL32(245, 158, 11, 45), 22);
+        dl->AddRectFilled(ImVec2(c.x - 8.5f, c.y - 13.0f), ImVec2(c.x + 8.5f, c.y + 8.0f), IM_COL32(34, 30, 28, 220), 7.0f);
+        dl->AddRect(ImVec2(c.x - 8.5f, c.y - 13.0f), ImVec2(c.x + 8.5f, c.y + 8.0f), IM_COL32(245, 178, 72, 220), 7.0f, 0, 1.4f);
+        // Warm orange heater glow inside tube
+        dl->AddCircleFilled(ImVec2(c.x, c.y + 1.0f), 4.0f, IM_COL32(251, 146, 60, 220), 12);
+        dl->AddLine(ImVec2(c.x - 4.5f, c.y - 6.0f), ImVec2(c.x + 4.5f, c.y - 6.0f), IM_COL32(215, 222, 236, 235), 2.0f);
     } else if (type == "BJT" || type == "JFET") {
         // TO-92 semi-circle transistor
         for (int i = -1; i <= 1; ++i) {

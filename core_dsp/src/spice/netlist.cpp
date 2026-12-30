@@ -112,6 +112,10 @@ bool parse_component_type(std::string_view raw, ComponentType& out_type) {
         out_type = ComponentType::Jfet;
         return true;
     }
+    if (lower == "triode" || lower == "tube" || lower == "valve" || lower == "v") {
+        out_type = ComponentType::Triode;
+        return true;
+    }
     return false;
 }
 
@@ -148,6 +152,43 @@ JfetParams default_jfet_params(std::string_view model_name) {
         // J201 default
         p.pinch_off_voltage = -1.2;
         p.idss = 0.0012;
+    }
+    return p;
+}
+
+TriodeParams default_triode_params(std::string_view model_name) {
+    TriodeParams p{};
+    p.model = model_name.empty() ? "12AX7" : std::string(model_name);
+    const std::string low = to_lower_ascii(trim_ascii(p.model));
+    if (low == "12au7" || low == "ecc82") {
+        p.mu = 20.0;
+        p.ex = 1.3;
+        p.kg1 = 1370.0;
+        p.kp = 84.0;
+        p.kvb = 300.0;
+        p.vct = 0.5;
+    } else if (low == "12at7" || low == "ecc81") {
+        p.mu = 60.0;
+        p.ex = 1.35;
+        p.kg1 = 460.0;
+        p.kp = 300.0;
+        p.kvb = 300.0;
+        p.vct = 0.5;
+    } else if (low == "6n2p" || low == "6n2p-ev") {
+        p.mu = 97.5;
+        p.ex = 1.4;
+        p.kg1 = 1100.0;
+        p.kp = 580.0;
+        p.kvb = 300.0;
+        p.vct = 0.5;
+    } else {
+        // 12AX7 / ECC83 default (Norman Koren)
+        p.mu = 100.0;
+        p.ex = 1.4;
+        p.kg1 = 1060.0;
+        p.kp = 600.0;
+        p.kvb = 300.0;
+        p.vct = 0.5;
     }
     return p;
 }
@@ -851,6 +892,18 @@ bool parse_netlist_json(
             }
             if (!parse_pin_list(cj.at("pins"), {"d", "g", "s"}, {}, out_netlist, comp.pins, pin_err)) {
                 out_error = "JFET '" + comp_id + "': " + pin_err;
+                return false;
+            }
+            break;
+        }
+        case ComponentType::Triode: {
+            std::string model = "12AX7";
+            if (cj.contains("model") && cj.at("model").is_string()) {
+                model = trim_ascii(cj.at("model").get<std::string>());
+            }
+            comp.triode = default_triode_params(model);
+            if (!parse_pin_list(cj.at("pins"), {"p", "g", "k"}, {}, out_netlist, comp.pins, pin_err)) {
+                out_error = "Triode '" + comp_id + "': " + pin_err;
                 return false;
             }
             break;

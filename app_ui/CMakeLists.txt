@@ -61,6 +61,7 @@ add_executable(ToneGrid WIN32
     src/asset_loader.cpp
     src/audio_io.cpp
     src/board_view.cpp
+    src/circuit_templates.cpp
     src/component_catalog.cpp
     src/ic_database.cpp
     src/image_importer.cpp

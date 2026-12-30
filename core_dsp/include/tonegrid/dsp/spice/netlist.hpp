@@ -22,6 +22,7 @@ enum class ComponentType : std::uint8_t {
     OpAmp,
     Bjt,
     Jfet,
+    Triode,
 };
 
 enum class BjtPolarity : std::uint8_t {
@@ -70,6 +71,17 @@ struct JfetParams {
     double lambda = 0.02;            // Channel-length modulation (1/V)
 };
 
+// Norman Koren Vacuum Tube Triode physical model parameters.
+struct TriodeParams {
+    std::string model = "12AX7";
+    double mu = 100.0;   // Amplification factor
+    double ex = 1.4;     // Space-charge exponent
+    double kg1 = 1060.0; // Plate current scaling
+    double kp = 600.0;   // Knee sharpness
+    double kvb = 300.0;  // Knee voltage^2 parameter
+    double vct = 0.5;    // Contact potential offset (V)
+};
+
 struct PotParams {
     std::string label;
     PotTaper taper = PotTaper::Linear;
@@ -88,6 +100,7 @@ struct Component {
     OpAmpParams opamp{};
     BjtParams bjt{};
     JfetParams jfet{};
+    TriodeParams triode{};
 
     [[nodiscard]] std::optional<NodeId> pin_node(std::string_view pin_name) const noexcept;
 };

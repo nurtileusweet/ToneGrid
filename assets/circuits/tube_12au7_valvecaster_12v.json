@@ -1,0 +1,34 @@
+{
+  "format_version": 1,
+  "name": "12AU7 Valvecaster Tube Boost (12V)",
+  "supply_voltage": 12.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "100nF", "pins": {"a": "in", "b": "n_g1"}},
+    {"id": "R2", "type": "R", "value": "1M", "pins": {"a": "n_g1", "b": "0"}},
+    {"id": "V1A", "type": "Triode", "model": "12AU7", "pins": {"p": "n_p1", "g": "n_g1", "k": "n_k1"}},
+    {"id": "R3", "type": "R", "value": "10k", "pins": {"a": "vcc", "b": "n_p1"}},
+    {"id": "R4", "type": "R", "value": "220", "pins": {"a": "n_k1", "b": "0"}},
+    {"id": "C2", "type": "C", "value": "22uF", "pins": {"a": "n_k1", "b": "0"}},
+
+    {"id": "C3", "type": "C", "value": "47nF", "pins": {"a": "n_p1", "b": "n_drv_top"}},
+    {"id": "VR1", "type": "Pot", "label": "Gain", "value": "100k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_drv_top", "wiper": "n_g2", "ccw": "0"}},
+    {"id": "R5", "type": "R", "value": "1M", "pins": {"a": "n_g2", "b": "0"}},
+
+    {"id": "V1B", "type": "Triode", "model": "12AU7", "pins": {"p": "n_p2", "g": "n_g2", "k": "0"}},
+    {"id": "R6", "type": "R", "value": "10k", "pins": {"a": "vcc", "b": "n_p2"}},
+
+    {"id": "C4", "type": "C", "value": "100nF", "pins": {"a": "n_p2", "b": "n_tone_in"}},
+    {"id": "R7", "type": "R", "value": "10k", "pins": {"a": "n_tone_in", "b": "n_vol_top"}},
+    {"id": "C5", "type": "C", "value": "4.7nF", "pins": {"a": "n_vol_top", "b": "n_tone_w"}},
+    {"id": "VR2", "type": "Pot", "label": "Tone", "value": "50k", "taper": "log", "position": 0.55,
+     "pins": {"cw": "n_tone_w", "wiper": "0", "ccw": "0"}},
+
+    {"id": "VR3", "type": "Pot", "label": "Volume", "value": "100k", "taper": "log", "position": 0.80,
+     "pins": {"cw": "n_vol_top", "wiper": "out", "ccw": "0"}},
+    {"id": "R8", "type": "R", "value": "100k", "pins": {"a": "out", "b": "0"}}
+  ]
+}

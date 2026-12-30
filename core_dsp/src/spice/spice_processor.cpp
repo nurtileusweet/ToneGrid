@@ -112,7 +112,8 @@ bool build_prepared_from_netlist(
             return c.type == ComponentType::Diode ||
                    c.type == ComponentType::OpAmp ||
                    c.type == ComponentType::Bjt ||
-                   c.type == ComponentType::Jfet;
+                   c.type == ComponentType::Jfet ||
+                   c.type == ComponentType::Triode;
         });
 
     auto slot = std::make_unique<SpiceProcessor::CircuitSlot>();

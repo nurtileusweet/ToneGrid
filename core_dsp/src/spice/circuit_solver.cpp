@@ -90,6 +90,20 @@ struct JfetBranch {
     double vds_prev = 0.0;
 };
 
+struct TriodeBranch {
+    NodeId p = kGroundNodeId; // Plate (Anode)
+    NodeId g = kGroundNodeId; // Control Grid
+    NodeId k = kGroundNodeId; // Cathode
+    double mu = 100.0;
+    double ex = 1.4;
+    double kg1 = 1060.0;
+    double kp = 600.0;
+    double kvb = 300.0;
+    double vct = 0.5;
+    double vgk_prev = 0.0;
+    double vpk_prev = 0.0;
+};
+
 [[nodiscard]] double effective_pot_ratio(double position, PotTaper taper) noexcept {
     const double p = std::clamp(position, 0.0, 1.0);
     if (taper == PotTaper::Logarithmic) {
@@ -262,6 +276,52 @@ void evaluate_jfet_drain_current(
     }
 }
 
+// Smooth C1 Norman Koren Vacuum Tube Triode plate current model + exact Jacobian (gm, gpk).
+// Valid across both low-voltage starved-plate pedals (9V-24V) and classic tube amps (150V-400V).
+void evaluate_triode_plate_current(
+    const TriodeBranch& t,
+    double vgk,
+    double vpk,
+    double& out_ip,
+    double& out_gm,
+    double& out_gpk) noexcept {
+    const double s2 = t.kvb + vpk * vpk;
+    const double s = std::sqrt(std::max(1.0e-6, s2));
+    const double vg_eff = vgk + t.vct;
+    const double u = (1.0 / std::max(1.0, t.mu)) + (vg_eff / s);
+    const double du_dvgk = 1.0 / s;
+    const double du_dvpk = -(vg_eff * vpk) / (s * s2);
+
+    const double x = t.kp * u;
+    double sp_x = 0.0;
+    double sig_x = 0.0;
+    softplus_eval(x, 1.0, sp_x, sig_x);
+
+    const double e1 = (vpk / t.kp) * sp_x;
+    const double de1_dvgk = vpk * sig_x * du_dvgk;
+    const double de1_dvpk = (sp_x / t.kp) + vpk * sig_x * du_dvpk;
+
+    constexpr double kE1Knee = 0.20;
+    double e_pos = 0.0;
+    double de_pos_de1 = 0.0;
+    softplus_eval(e1, kE1Knee, e_pos, de_pos_de1);
+    const double e_safe = std::max(1.0e-9, e_pos);
+
+    const double scale = 2.0 / std::max(1.0, t.kg1);
+    const double ip_raw = scale * std::pow(e_safe, t.ex);
+    const double dip_de1 = scale * t.ex * std::pow(e_safe, t.ex - 1.0) * de_pos_de1;
+
+    // Smooth forward plate conduction gate w(vpk) = sigmoid(vpk / 2.0)
+    const double z_w = std::clamp(vpk * 0.5, -30.0, 30.0);
+    const double ew = std::exp(-z_w);
+    const double w = 1.0 / (1.0 + ew);
+    const double dw_dvpk = 0.5 * w * (1.0 - w);
+
+    out_ip = w * ip_raw + kGmin * vpk;
+    out_gm = std::max(0.0, w * dip_de1 * de1_dvgk);
+    out_gpk = std::max(kGmin, dw_dvpk * ip_raw + w * dip_de1 * de1_dvpk + kGmin);
+}
+
 std::optional<NodeId> find_supply_rail_node(const CircuitNetlist& netlist) noexcept {
     if (const auto n = netlist.find_node("vcc")) return n;
     if (const auto n = netlist.find_node("VCC")) return n;
@@ -291,6 +351,7 @@ struct CircuitSolver::Impl {
     std::vector<OpAmpBranch> opamps;
     std::vector<BjtBranch> bjts;
     std::vector<JfetBranch> jfets;
+    std::vector<TriodeBranch> triodes;
 
     // Pre-allocated Eigen workspace (zero allocations in process_sample).
     Eigen::MatrixXd base_matrix;
@@ -331,7 +392,7 @@ struct CircuitSolver::Impl {
     Eigen::VectorXd schur_x_L;
 
     [[nodiscard]] bool is_nonlinear() const noexcept {
-        return !diodes.empty() || !opamps.empty() || !bjts.empty() || !jfets.empty();
+        return !diodes.empty() || !opamps.empty() || !bjts.empty() || !jfets.empty() || !triodes.empty();
     }
 
     void stamp_static_linear(Eigen::MatrixXd& mat, bool include_capacitors) {
@@ -421,6 +482,11 @@ struct CircuitSolver::Impl {
             mark_node(q.d);
             mark_node(q.g);
             mark_node(q.s);
+        }
+        for (const auto& t : triodes) {
+            mark_node(t.p);
+            mark_node(t.g);
+            mark_node(t.k);
         }
 
         // If a voltage source touches a nonlinear node, include its branch current in N
@@ -598,6 +664,24 @@ struct CircuitSolver::Impl {
             stamp_conductance(jac, q.g, q.s, ggs);
             stamp_current_source(rhs, q.g, q.s, igs_eq);
         }
+
+        // 5. Vacuum Tube Triodes (Norman Koren + warm grid-cathode conduction compression)
+        for (const auto& t : triodes) {
+            double ip = 0.0, gm = 0.0, gpk = 0.0;
+            evaluate_triode_plate_current(t, t.vgk_prev, t.vpk_prev, ip, gm, gpk);
+            const double ip_eq = ip - gm * t.vgk_prev - gpk * t.vpk_prev;
+
+            stamp_conductance(jac, t.p, t.k, gpk);
+            stamp_vccs(jac, t.p, t.k, t.g, t.k, gm);
+            stamp_current_source(rhs, t.p, t.k, ip_eq);
+
+            // Soft grid-cathode conduction when grid goes positive (authentic tube blocking compression)
+            double igk = 0.0, ggk = 0.0;
+            evaluate_pn_junction(1.0e-9, 0.08, t.vgk_prev, igk, ggk);
+            const double igk_eq = igk - ggk * t.vgk_prev;
+            stamp_conductance(jac, t.g, t.k, ggk);
+            stamp_current_source(rhs, t.g, t.k, igk_eq);
+        }
     }
 
     [[nodiscard]] int nl_slot(NodeId id) const noexcept {
@@ -702,6 +786,21 @@ struct CircuitSolver::Impl {
             add_g(q.g, q.s, ggs);
             add_i(q.g, q.s, igs_eq);
         }
+
+        for (const auto& t : triodes) {
+            double ip = 0.0, gm = 0.0, gpk = 0.0;
+            evaluate_triode_plate_current(t, t.vgk_prev, t.vpk_prev, ip, gm, gpk);
+            const double ip_eq = ip - gm * t.vgk_prev - gpk * t.vpk_prev;
+            add_g(t.p, t.k, gpk);
+            add_vccs(t.p, t.k, t.g, t.k, gm);
+            add_i(t.p, t.k, ip_eq);
+
+            double igk = 0.0, ggk = 0.0;
+            evaluate_pn_junction(1.0e-9, 0.08, t.vgk_prev, igk, ggk);
+            const double igk_eq = igk - ggk * t.vgk_prev;
+            add_g(t.g, t.k, ggk);
+            add_i(t.g, t.k, igk_eq);
+        }
     }
 
     void solve_nonlinear_schur(const Eigen::VectorXd& rhs_in, int max_iters) noexcept {
@@ -740,6 +839,12 @@ struct CircuitSolver::Impl {
                 voltage_at_nl(schur_x_N, q.g) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
             q.vds_prev = std::clamp(
                 voltage_at_nl(schur_x_N, q.d) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
+        }
+        for (auto& t : triodes) {
+            t.vgk_prev = std::clamp(
+                voltage_at_nl(schur_x_N, t.g) - voltage_at_nl(schur_x_N, t.k), -100.0, 50.0);
+            t.vpk_prev = std::clamp(
+                voltage_at_nl(schur_x_N, t.p) - voltage_at_nl(schur_x_N, t.k), -50.0, 600.0);
         }
 
         for (int iter = 0; iter < max_iters; ++iter) {
@@ -815,6 +920,18 @@ struct CircuitSolver::Impl {
                 q.vds_prev = vds_raw;
             }
 
+            for (auto& t : triodes) {
+                const double vgk_raw = std::clamp(voltage_at_nl(schur_x_N, t.g) - voltage_at_nl(schur_x_N, t.k), -100.0, 50.0);
+                const double vpk_raw = std::clamp(voltage_at_nl(schur_x_N, t.p) - voltage_at_nl(schur_x_N, t.k), -50.0, 600.0);
+                bool lim = false;
+                const double vgk_lim = limit_pn_voltage(vgk_raw, t.vgk_prev, 0.08, 0.5, lim);
+                any_limited = any_limited || lim;
+                max_dev_delta = std::max(max_dev_delta, std::fabs(vgk_lim - t.vgk_prev));
+                max_dev_delta = std::max(max_dev_delta, std::fabs(vpk_raw - t.vpk_prev));
+                t.vgk_prev = vgk_lim;
+                t.vpk_prev = vpk_raw;
+            }
+
             const double max_node_delta = (schur_x_N - schur_prev_x_N).lpNorm<Eigen::Infinity>();
             if (!any_limited &&
                 max_node_delta < kNewtonVoltageTol &&
@@ -857,6 +974,12 @@ struct CircuitSolver::Impl {
                 voltage_at(solution, q.g) - voltage_at(solution, q.s), -50.0, 50.0);
             q.vds_prev = std::clamp(
                 voltage_at(solution, q.d) - voltage_at(solution, q.s), -50.0, 50.0);
+        }
+        for (auto& t : triodes) {
+            t.vgk_prev = std::clamp(
+                voltage_at(solution, t.g) - voltage_at(solution, t.k), -100.0, 50.0);
+            t.vpk_prev = std::clamp(
+                voltage_at(solution, t.p) - voltage_at(solution, t.k), -50.0, 600.0);
         }
 
         for (int iter = 0; iter < max_iters; ++iter) {
@@ -938,6 +1061,18 @@ struct CircuitSolver::Impl {
                 q.vds_prev = vds_raw;
             }
 
+            for (auto& t : triodes) {
+                const double vgk_raw = std::clamp(voltage_at(solution, t.g) - voltage_at(solution, t.k), -100.0, 50.0);
+                const double vpk_raw = std::clamp(voltage_at(solution, t.p) - voltage_at(solution, t.k), -50.0, 600.0);
+                bool lim = false;
+                const double vgk_lim = limit_pn_voltage(vgk_raw, t.vgk_prev, 0.08, 0.5, lim);
+                any_limited = any_limited || lim;
+                max_dev_delta = std::max(max_dev_delta, std::fabs(vgk_lim - t.vgk_prev));
+                max_dev_delta = std::max(max_dev_delta, std::fabs(vpk_raw - t.vpk_prev));
+                t.vgk_prev = vgk_lim;
+                t.vpk_prev = vpk_raw;
+            }
+
             const double max_node_delta = (solution - prev_solution).lpNorm<Eigen::Infinity>();
             if (!any_limited &&
                 max_node_delta < kNewtonVoltageTol &&
@@ -1009,6 +1144,7 @@ bool CircuitSolver::build(
     impl_->opamps.clear();
     impl_->bjts.clear();
     impl_->jfets.clear();
+    impl_->triodes.clear();
 
     if (!(sample_rate > 0.0) || !std::isfinite(sample_rate)) {
         out_error = "CircuitSolver requires a positive finite sample rate.";
@@ -1195,6 +1331,29 @@ bool CircuitSolver::build(
             });
             break;
         }
+        case ComponentType::Triode: {
+            const auto p = comp.pin_node("p");
+            const auto g = comp.pin_node("g");
+            const auto k = comp.pin_node("k");
+            if (!p || !g || !k) {
+                out_error = "Invalid Triode '" + comp.id + "'.";
+                return false;
+            }
+            impl_->triodes.push_back(TriodeBranch{
+                .p = *p,
+                .g = *g,
+                .k = *k,
+                .mu = comp.triode.mu,
+                .ex = comp.triode.ex,
+                .kg1 = comp.triode.kg1,
+                .kp = comp.triode.kp,
+                .kvb = comp.triode.kvb,
+                .vct = comp.triode.vct,
+                .vgk_prev = 0.0,
+                .vpk_prev = 0.0,
+            });
+            break;
+        }
         }
     }
 
@@ -1278,6 +1437,10 @@ void CircuitSolver::reset_state() noexcept {
     for (auto& q : impl_->jfets) {
         q.vgs_prev = impl_->voltage_at(impl_->solution, q.g) - impl_->voltage_at(impl_->solution, q.s);
         q.vds_prev = impl_->voltage_at(impl_->solution, q.d) - impl_->voltage_at(impl_->solution, q.s);
+    }
+    for (auto& t : impl_->triodes) {
+        t.vgk_prev = impl_->voltage_at(impl_->solution, t.g) - impl_->voltage_at(impl_->solution, t.k);
+        t.vpk_prev = impl_->voltage_at(impl_->solution, t.p) - impl_->voltage_at(impl_->solution, t.k);
     }
 }
 

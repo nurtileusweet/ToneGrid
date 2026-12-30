@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "name": "JCM800 12AX7 Tube Preamp (250V)",
+  "supply_voltage": 250.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "R2", "type": "R", "value": "68k", "pins": {"a": "in", "b": "n_g1"}},
+    {"id": "V1A", "type": "Triode", "model": "12AX7", "pins": {"p": "n_p1", "g": "n_g1", "k": "n_k1"}},
+    {"id": "R3", "type": "R", "value": "100k", "pins": {"a": "vcc", "b": "n_p1"}},
+    {"id": "R4", "type": "R", "value": "2.7k", "pins": {"a": "n_k1", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "680nF", "pins": {"a": "n_k1", "b": "0"}},
+
+    {"id": "C2", "type": "C", "value": "22nF", "pins": {"a": "n_p1", "b": "n_gain_top"}},
+    {"id": "VR1", "type": "Pot", "label": "Preamp", "value": "1M", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_gain_top", "wiper": "n_g2_r", "ccw": "0"}},
+    {"id": "C3", "type": "C", "value": "1nF", "pins": {"a": "n_gain_top", "b": "n_g2_r"}},
+    {"id": "R5", "type": "R", "value": "470k", "pins": {"a": "n_g2_r", "b": "n_g2"}},
+    {"id": "R6", "type": "R", "value": "470k", "pins": {"a": "n_g2", "b": "0"}},
+
+    {"id": "V1B", "type": "Triode", "model": "12AX7", "pins": {"p": "n_p2", "g": "n_g2", "k": "n_k2"}},
+    {"id": "R7", "type": "R", "value": "100k", "pins": {"a": "vcc", "b": "n_p2"}},
+    {"id": "R8", "type": "R", "value": "10k", "pins": {"a": "n_k2", "b": "0"}},
+
+    {"id": "C4", "type": "C", "value": "22nF", "pins": {"a": "n_p2", "b": "n_ts_in"}},
+    {"id": "R9", "type": "R", "value": "33k", "pins": {"a": "n_ts_in", "b": "n_slope"}},
+    {"id": "C5", "type": "C", "value": "470pF", "pins": {"a": "n_ts_in", "b": "n_tr_cw"}},
+    {"id": "C6", "type": "C", "value": "22nF", "pins": {"a": "n_slope", "b": "n_bm_top"}},
+    {"id": "C7", "type": "C", "value": "22nF", "pins": {"a": "n_slope", "b": "n_mid_cw"}},
+    {"id": "VR2", "type": "Pot", "label": "Bass", "value": "1M", "taper": "log", "position": 0.55,
+     "pins": {"cw": "n_mid_cw", "wiper": "n_mid_cw", "ccw": "n_bm_top"}},
+    {"id": "VR3", "type": "Pot", "label": "Middle", "value": "25k", "taper": "linear", "position": 0.60,
+     "pins": {"cw": "n_mid_cw", "wiper": "n_mid_w", "ccw": "0"}},
+    {"id": "VR4", "type": "Pot", "label": "Treble", "value": "250k", "taper": "linear", "position": 0.60,
+     "pins": {"cw": "n_tr_cw", "wiper": "n_ts_out", "ccw": "n_mid_w"}},
+
+    {"id": "R10", "type": "R", "value": "47k", "pins": {"a": "n_ts_out", "b": "n_mst_top"}},
+    {"id": "VR5", "type": "Pot", "label": "Master", "value": "100k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_mst_top", "wiper": "out", "ccw": "0"}},
+    {"id": "R11", "type": "R", "value": "100k", "pins": {"a": "out", "b": "0"}}
+  ]
+}

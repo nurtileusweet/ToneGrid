@@ -67,6 +67,7 @@ std::string canonical_component_type(std::string_view raw) {
     if (low == "ic" || low == "chip") return "OpAmp";
     if (low == "bjt" || low == "npn" || low == "pnp" || low == "transistor") return "BJT";
     if (low == "jfet" || low == "fet") return "JFET";
+    if (low == "triode" || low == "tube" || low == "valve") return "Triode";
     return std::string(raw);
 }
 
@@ -205,6 +206,7 @@ std::string infer_default_footprint(std::string_view type, std::string_view raw_
     }
     if (type == "OpAmp" || type == "IC") return "DIP-8";
     if (type == "BJT" || type == "JFET") return "TO-92";
+    if (type == "Triode") return "NOVAL-9";
     if (type == "Pot") return "POT-3";
     return "STD";
 }

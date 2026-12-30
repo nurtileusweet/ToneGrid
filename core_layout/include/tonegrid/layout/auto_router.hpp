@@ -28,11 +28,11 @@ struct LayoutCandidate {
 };
 
 enum class StripboardStyle : std::uint8_t {
-    Auto = 0,          // Generate multiple variants and pick lowest penalty
-    CompactPacked = 1, // Pack non-overlapping nets with track cuts (minimal rows)
-    AllNetsNoCuts = 2, // 1 dedicated copper strip per net (uses more rows, 0 track cuts)
-    LongSpaced = 3,    // Extended horizontal length (2x spacing, easy to read & solder)
-    LargeBoard = 4,    // Generous multi-row + extended-length stripboard
+    Auto = 0,        // Balanced enclosure-ready square-ish pedal layout (1590B/1590BB)
+    Pedal1590B = 1,  // Compact 1590B pedal enclosure (vertical stacking + smart cuts, ~10-14 rows)
+    Pedal1590BB = 2, // 1590BB enclosure (vertical stacking, 0 track cuts, square aspect)
+    CompactCuts = 3, // Ultra-compact minimum board area (vertical stacking + aggressive cuts)
+    SpacedEasy = 4,  // Easy-solder extra horizontal spacing (0 cuts)
 };
 
 struct AutoRouteOptions {
