@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "imgui.h"
@@ -21,33 +23,48 @@ struct SchematicPlacement {
     int rotation = 0; // 0, 90, 180, 270 degrees
 };
 
+struct SchematicClipboardItem {
+    layout::PsimComponent comp;
+    float rel_gx = 0.0f;
+    float rel_gy = 0.0f;
+    int rotation = 0;
+};
+
 struct SchematicViewport {
     ImVec2 pan{120.0f, 180.0f};
     float zoom = 1.0f;
     bool paper_mode = true; // True = bright graph paper ("как на бумажке"), False = dark CAD blueprint
     bool show_net_labels = true;
     SchematicTool tool = SchematicTool::Select;
-    std::string selected_component_id;
+    std::string selected_component_id;              // Primary selected item (shown in Properties)
+    std::unordered_set<std::string> selected_ids;   // Full multi-selection set (box select / Shift+click)
 
     // Per-component schematic positions (keyed by component id)
     std::unordered_map<std::string, SchematicPlacement> placements;
     bool needs_auto_fit = true;
 
-    // Interactive dragging state
+    // Interactive multi-component dragging state
     bool dragging = false;
-    std::string dragging_id;
+    bool drag_undo_pushed = false;
     ImVec2 drag_start_mouse{};
-    float drag_orig_gx = 0.0f;
-    float drag_orig_gy = 0.0f;
+    std::unordered_map<std::string, ImVec2> drag_orig_positions;
+
+    // Interactive marquee box-selection state (left-drag on empty canvas)
+    bool box_selecting = false;
+    ImVec2 box_start_screen{};
 
     // Interactive wire drawing state (pin -> pin)
     bool has_wire_start = false;
     std::string wire_start_comp_id;
     std::size_t wire_start_pin_idx = 0;
 
-    // Context menu target pin (right-click pin to tie to GND/VCC/IN/OUT or detach)
+    // Internal schematic clipboard (Ctrl+C / Ctrl+V / Ctrl+D)
+    std::vector<SchematicClipboardItem> clipboard;
+
+    // Context menu targets (pin, component, or empty canvas)
     std::string ctx_comp_id;
     std::size_t ctx_pin_idx = 0;
+    ImVec2 ctx_click_grid{};
 };
 
 struct SchematicEditResult {
@@ -68,14 +85,16 @@ void auto_arrange_schematic(
 
 // Draws the interactive IEEE schematic canvas (Paper or Dark Blueprint style).
 // Supports:
-//  - Drag-and-drop from the left Component Catalog onto the schematic grid
-//  - Click-drag repositioning, R to rotate 90 deg, Delete to remove component
-//  - Wire tool (click pin A -> click pin B to connect nets with orthogonal routing)
-//  - Right-click any pin to connect directly to GND (0), VCC, IN, OUT, or disconnect
-//  - Hover net highlighting and pin tooltips
+//  - Click, Shift+Click, and marquee box-selection + Ctrl+A select all
+//  - Multi-component drag moving, R rotate, Delete, Ctrl+C/V copy/paste, Ctrl+D duplicate
+//  - Right-click Component: Quick Change Value/Model, Replace with Template (spliced in-place!), Copy/Dup/Rotate/Delete
+//  - Right-click Empty Canvas: Paste, Insert Template Here, Add Part Here, Select All, Auto-Arrange
+//  - Right-click Pin: Connect to GND (0), VCC, IN, OUT, or Disconnect
+//  - Optional `on_before_mutate` callback invoked right before any state-modifying edit (for Ctrl+Z Undo!)
 SchematicEditResult draw_interactive_schematic_canvas(
     layout::PsimProject& project,
     SchematicViewport& viewport,
-    ImVec2 canvas_size);
+    ImVec2 canvas_size,
+    const std::function<void()>& on_before_mutate = nullptr);
 
 } // namespace tonegrid::ui

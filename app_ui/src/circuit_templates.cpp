@@ -169,7 +169,9 @@ std::string stamp_template_into_project(
     layout::PsimProject& project,
     SchematicViewport& schematic_viewport,
     float drop_gx,
-    float drop_gy) {
+    float drop_gy,
+    const std::string& override_in_net,
+    const std::string& override_out_net) {
     const auto& tpls = circuit_templates();
     if (template_index < 0 || static_cast<std::size_t>(template_index) >= tpls.size()) {
         return "";
@@ -183,12 +185,19 @@ std::string stamp_template_into_project(
     auto resolve_net = [&](const char* local) -> std::string {
         const std::string s(local);
         if (s == "0" || s == "vcc") return s;
-        if (s == "$IN") return sheet_was_empty ? "in" : (ns + "in");
-        if (s == "$OUT") return sheet_was_empty ? "out" : (ns + "out");
+        if (s == "$IN") {
+            if (!override_in_net.empty()) return override_in_net;
+            return sheet_was_empty ? "in" : (ns + "in");
+        }
+        if (s == "$OUT") {
+            if (!override_out_net.empty()) return override_out_net;
+            return sheet_was_empty ? "out" : (ns + "out");
+        }
         if (s.starts_with("$")) return ns + s.substr(1);
         return s;
     };
 
+    schematic_viewport.selected_ids.clear();
     std::string first_id;
     for (const auto& tp : parts) {
         const std::string cid = next_unique_id(project, tp.prefix);
@@ -214,6 +223,7 @@ std::string stamp_template_into_project(
             .gy = drop_gy + tp.dy,
             .rotation = tp.rot,
         };
+        schematic_viewport.selected_ids.insert(cid);
     }
 
     if (tpls[static_cast<std::size_t>(template_index)].recommended_supply_v > 0.0) {

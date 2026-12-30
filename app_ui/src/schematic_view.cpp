@@ -546,10 +546,219 @@ void auto_arrange_schematic(
 SchematicEditResult draw_interactive_schematic_canvas(
     layout::PsimProject& project,
     SchematicViewport& viewport,
-    ImVec2 canvas_size) {
+    ImVec2 canvas_size,
+    const std::function<void()>& on_before_mutate) {
     SchematicEditResult edit{};
     canvas_size.x = std::max(240.0f, canvas_size.x);
     canvas_size.y = std::max(200.0f, canvas_size.y);
+
+    auto notify_undo = [&]() {
+        if (on_before_mutate) on_before_mutate();
+    };
+
+    auto sync_primary_sel = [&]() {
+        // Keep primary selected_component_id consistent with selected_ids
+        if (!viewport.selected_component_id.empty() && !viewport.selected_ids.contains(viewport.selected_component_id)) {
+            viewport.selected_ids.insert(viewport.selected_component_id);
+        }
+        // Prune deleted IDs
+        std::unordered_set<std::string> valid_ids;
+        for (const auto& c : project.components) valid_ids.insert(c.id);
+        for (auto it = viewport.selected_ids.begin(); it != viewport.selected_ids.end();) {
+            if (!valid_ids.contains(*it)) it = viewport.selected_ids.erase(it);
+            else ++it;
+        }
+        if (!valid_ids.contains(viewport.selected_component_id)) {
+            viewport.selected_component_id = viewport.selected_ids.empty() ? "" : *viewport.selected_ids.begin();
+        }
+    };
+    sync_primary_sel();
+
+    auto make_unique_comp_id = [&](const std::string& raw_id) -> std::string {
+        std::string prefix;
+        for (char ch : raw_id) {
+            if (std::isalpha(static_cast<unsigned char>(ch))) prefix.push_back(ch);
+            else break;
+        }
+        if (prefix.empty()) prefix = "X";
+        std::unordered_set<std::string> used;
+        for (const auto& c : project.components) used.insert(c.id);
+        for (int i = 1; i < 10000; ++i) {
+            std::string cand = prefix + std::to_string(i);
+            if (!used.contains(cand)) return cand;
+        }
+        return prefix + "99";
+    };
+
+    auto copy_selection_to_clipboard = [&]() -> std::size_t {
+        if (viewport.selected_ids.empty()) return 0;
+        viewport.clipboard.clear();
+        float sum_x = 0.0f, sum_y = 0.0f;
+        int cnt = 0;
+        for (const auto& c : project.components) {
+            if (!viewport.selected_ids.contains(c.id)) continue;
+            if (auto it = viewport.placements.find(c.id); it != viewport.placements.end()) {
+                sum_x += it->second.gx;
+                sum_y += it->second.gy;
+                ++cnt;
+            }
+        }
+        const float cx = (cnt > 0) ? (sum_x / static_cast<float>(cnt)) : 0.0f;
+        const float cy = (cnt > 0) ? (sum_y / static_cast<float>(cnt)) : 0.0f;
+        for (const auto& c : project.components) {
+            if (!viewport.selected_ids.contains(c.id)) continue;
+            const auto pl = viewport.placements.contains(c.id) ? viewport.placements[c.id] : SchematicPlacement{};
+            viewport.clipboard.push_back(SchematicClipboardItem{
+                .comp = c,
+                .rel_gx = std::round(pl.gx - cx),
+                .rel_gy = std::round(pl.gy - cy),
+                .rotation = pl.rotation,
+            });
+        }
+        return viewport.clipboard.size();
+    };
+
+    auto paste_clipboard_at = [&](float center_gx, float center_gy) -> std::size_t {
+        if (viewport.clipboard.empty()) return 0;
+        notify_undo();
+
+        // Build unique net remapping for internal nets (keep 0 and vcc global; remap other nets so copy is isolated)
+        std::unordered_map<std::string, std::string> net_remap;
+        std::unordered_set<std::string> existing_nets;
+        for (const auto& c : project.components) {
+            for (const auto& p : c.pins) existing_nets.insert(p.net_name);
+        }
+        int cp_seq = 1;
+        auto remap_net = [&](const std::string& net) -> std::string {
+            if (net.empty() || is_gnd(net) || is_vcc(net)) return net;
+            if (auto it = net_remap.find(net); it != net_remap.end()) return it->second;
+            while (true) {
+                std::string cand = "cp" + std::to_string(cp_seq++) + "_" + net;
+                if (!existing_nets.contains(cand)) {
+                    existing_nets.insert(cand);
+                    net_remap[net] = cand;
+                    return cand;
+                }
+            }
+        };
+
+        viewport.selected_ids.clear();
+        std::string first_id;
+        for (const auto& item : viewport.clipboard) {
+            layout::PsimComponent nc = item.comp;
+            nc.id = make_unique_comp_id(item.comp.id);
+            if (nc.type != "Pot") nc.label = nc.id;
+            for (auto& p : nc.pins) {
+                p.net_name = remap_net(p.net_name);
+            }
+            if (first_id.empty()) first_id = nc.id;
+            viewport.placements[nc.id] = SchematicPlacement{
+                .gx = std::round(center_gx + item.rel_gx),
+                .gy = std::round(center_gy + item.rel_gy),
+                .rotation = item.rotation,
+            };
+            viewport.selected_ids.insert(nc.id);
+            project.components.push_back(std::move(nc));
+        }
+        viewport.selected_component_id = first_id;
+        layout::rebuild_psim_nets(project);
+        edit.project_mutated = true;
+        return viewport.clipboard.size();
+    };
+
+    auto delete_selection = [&]() -> std::size_t {
+        if (viewport.selected_ids.empty()) return 0;
+        notify_undo();
+        const std::size_t count = viewport.selected_ids.size();
+        const std::string first_del = *viewport.selected_ids.begin();
+        project.components.erase(
+            std::remove_if(project.components.begin(), project.components.end(),
+                           [&](const layout::PsimComponent& c) { return viewport.selected_ids.contains(c.id); }),
+            project.components.end());
+        for (const auto& id : viewport.selected_ids) {
+            viewport.placements.erase(id);
+        }
+        viewport.selected_ids.clear();
+        viewport.selected_component_id.clear();
+        layout::rebuild_psim_nets(project);
+        edit.deleted_component_id = first_del;
+        edit.project_mutated = true;
+        return count;
+    };
+
+    auto rotate_selection = [&]() -> std::size_t {
+        if (viewport.selected_ids.empty()) return 0;
+        notify_undo();
+        std::size_t count = 0;
+        for (const auto& id : viewport.selected_ids) {
+            if (auto it = viewport.placements.find(id); it != viewport.placements.end()) {
+                it->second.rotation = (it->second.rotation + 90) % 360;
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    auto replace_selection_with_template = [&](int tpl_idx) {
+        if (viewport.selected_ids.empty()) return;
+        // Compute bounding center and detect external entry (leftmost) & exit (rightmost) nets!
+        float sum_x = 0.0f, sum_y = 0.0f;
+        int cnt = 0;
+        float leftmost_x = 1e9f, rightmost_x = -1e9f;
+        std::string entry_net;
+        std::string exit_net;
+
+        // Count which nets are purely internal to the selected set vs external
+        std::unordered_map<std::string, int> total_net_uses;
+        std::unordered_map<std::string, int> sel_net_uses;
+        for (const auto& c : project.components) {
+            const bool in_sel = viewport.selected_ids.contains(c.id);
+            for (const auto& p : c.pins) {
+                if (p.net_name.empty() || is_power_or_gnd(p.net_name)) continue;
+                ++total_net_uses[p.net_name];
+                if (in_sel) ++sel_net_uses[p.net_name];
+            }
+        }
+
+        for (const auto& c : project.components) {
+            if (!viewport.selected_ids.contains(c.id)) continue;
+            const auto pl = viewport.placements.contains(c.id) ? viewport.placements[c.id] : SchematicPlacement{};
+            sum_x += pl.gx;
+            sum_y += pl.gy;
+            ++cnt;
+            for (const auto& p : c.pins) {
+                if (p.net_name.empty() || is_power_or_gnd(p.net_name)) continue;
+                const bool is_boundary = (total_net_uses[p.net_name] > sel_net_uses[p.net_name]) ||
+                                         is_in(p.net_name) || is_out(p.net_name);
+                if (!is_boundary) continue;
+                if (is_in(p.net_name) || pl.gx < leftmost_x) {
+                    leftmost_x = pl.gx;
+                    entry_net = p.net_name;
+                }
+                if (is_out(p.net_name) || (pl.gx >= rightmost_x && p.net_name != entry_net)) {
+                    rightmost_x = pl.gx;
+                    exit_net = p.net_name;
+                }
+            }
+        }
+        const float cx = (cnt > 0) ? std::round(sum_x / static_cast<float>(cnt)) : 0.0f;
+        const float cy = (cnt > 0) ? std::round(sum_y / static_cast<float>(cnt)) : 0.0f;
+
+        notify_undo();
+        project.components.erase(
+            std::remove_if(project.components.begin(), project.components.end(),
+                           [&](const layout::PsimComponent& c) { return viewport.selected_ids.contains(c.id); }),
+            project.components.end());
+        for (const auto& id : viewport.selected_ids) {
+            viewport.placements.erase(id);
+        }
+        viewport.selected_ids.clear();
+        viewport.selected_component_id.clear();
+
+        edit.status_message = stamp_template_into_project(
+            tpl_idx, project, viewport, cx, cy, entry_net, exit_net);
+        edit.project_mutated = true;
+    };
 
     // Ensure every component in project has a placement entry
     bool any_missing = false;
@@ -634,6 +843,7 @@ SchematicEditResult draw_interactive_schematic_canvas(
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kCatalogDragDropPayload)) {
             if (payload->DataSize == sizeof(int)) {
+                notify_undo();
                 const ImVec2 gpos = screen_to_grid(origin, mouse, grid_px);
                 edit.dropped_catalog_index = *static_cast<const int*>(payload->Data);
                 edit.dropped_gx = std::round(gpos.x);
@@ -643,6 +853,7 @@ SchematicEditResult draw_interactive_schematic_canvas(
         }
         if (const ImGuiPayload* tpayload = ImGui::AcceptDragDropPayload(kTemplateDragDropPayload)) {
             if (tpayload->DataSize == sizeof(int)) {
+                notify_undo();
                 const ImVec2 gpos = screen_to_grid(origin, mouse, grid_px);
                 edit.dropped_template_index = *static_cast<const int*>(tpayload->Data);
                 edit.dropped_gx = std::round(gpos.x);
@@ -653,33 +864,55 @@ SchematicEditResult draw_interactive_schematic_canvas(
         ImGui::EndDragDropTarget();
     }
 
-    // 3. Keyboard shortcuts: R = Rotate, Delete = Remove, Escape = Cancel
+    // 3. Keyboard shortcuts: R = Rotate, Delete = Remove, Ctrl+A = Select All, Ctrl+C/V/D = Copy/Paste/Duplicate
     if (!io.WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             viewport.has_wire_start = false;
             viewport.dragging = false;
+            viewport.box_selecting = false;
             viewport.tool = SchematicTool::Select;
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_R) && !viewport.selected_component_id.empty()) {
-            if (auto it = viewport.placements.find(viewport.selected_component_id); it != viewport.placements.end()) {
-                it->second.rotation = (it->second.rotation + 90) % 360;
-                edit.status_message = "Rotated " + viewport.selected_component_id;
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A)) {
+            viewport.selected_ids.clear();
+            for (const auto& c : project.components) {
+                viewport.selected_ids.insert(c.id);
+                if (viewport.selected_component_id.empty()) viewport.selected_component_id = c.id;
+            }
+            edit.status_message = "Selected all (" + std::to_string(viewport.selected_ids.size()) + " parts)";
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C) && !viewport.selected_ids.empty()) {
+            const std::size_t n = copy_selection_to_clipboard();
+            edit.status_message = "Copied " + std::to_string(n) + " part(s)";
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V) && !viewport.clipboard.empty()) {
+            const ImVec2 gpos = hovered ? screen_to_grid(origin, mouse, grid_px) : ImVec2(4.0f, 4.0f);
+            const std::size_t n = paste_clipboard_at(std::round(gpos.x), std::round(gpos.y));
+            edit.status_message = "Pasted " + std::to_string(n) + " part(s)";
+        }
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D) && !viewport.selected_ids.empty()) {
+            if (copy_selection_to_clipboard() > 0) {
+                float cx = 0.0f, cy = 0.0f;
+                int cnt = 0;
+                for (const auto& id : viewport.selected_ids) {
+                    if (auto it = viewport.placements.find(id); it != viewport.placements.end()) {
+                        cx += it->second.gx;
+                        cy += it->second.gy;
+                        ++cnt;
+                    }
+                }
+                if (cnt > 0) { cx /= static_cast<float>(cnt); cy /= static_cast<float>(cnt); }
+                const std::size_t n = paste_clipboard_at(std::round(cx) + 4.0f, std::round(cy) + 4.0f);
+                edit.status_message = "Duplicated " + std::to_string(n) + " part(s)";
             }
         }
+        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R) && !viewport.selected_ids.empty()) {
+            const std::size_t n = rotate_selection();
+            edit.status_message = "Rotated " + std::to_string(n) + " part(s)";
+        }
         if ((ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) &&
-            !viewport.selected_component_id.empty()) {
-            const std::string del_id = viewport.selected_component_id;
-            auto it = std::remove_if(project.components.begin(), project.components.end(),
-                                     [&](const layout::PsimComponent& c) { return c.id == del_id; });
-            if (it != project.components.end()) {
-                project.components.erase(it, project.components.end());
-                viewport.placements.erase(del_id);
-                layout::rebuild_psim_nets(project);
-                edit.deleted_component_id = del_id;
-                edit.project_mutated = true;
-                edit.status_message = "Deleted " + del_id;
-                viewport.selected_component_id.clear();
-            }
+            !viewport.selected_ids.empty()) {
+            const std::size_t n = delete_selection();
+            edit.status_message = "Deleted " + std::to_string(n) + " part(s)";
         }
     }
 
@@ -746,12 +979,29 @@ SchematicEditResult draw_interactive_schematic_canvas(
             }
         }
 
-        // Right-click on a pin opens quick net assignment popup (GND / VCC / IN / OUT / Detach)
-        if (hovered_pin_idx >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
-            viewport.ctx_comp_id = all_pins[static_cast<std::size_t>(hovered_pin_idx)].comp_id;
-            viewport.ctx_pin_idx = all_pins[static_cast<std::size_t>(hovered_pin_idx)].pin_idx;
-            viewport.has_wire_start = false;
-            ImGui::OpenPopup("##SchematicPinCtx");
+        // Right-click release (not a pan drag) opens contextual menu: Pin / Component / Empty Sheet!
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            const ImVec2 drag_delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right, 0.0f);
+            if (std::hypot(drag_delta.x, drag_delta.y) < 5.0f) {
+                viewport.has_wire_start = false;
+                const ImVec2 gpos = screen_to_grid(origin, mouse, grid_px);
+                viewport.ctx_click_grid = ImVec2(std::round(gpos.x), std::round(gpos.y));
+                if (hovered_pin_idx >= 0) {
+                    viewport.ctx_comp_id = all_pins[static_cast<std::size_t>(hovered_pin_idx)].comp_id;
+                    viewport.ctx_pin_idx = all_pins[static_cast<std::size_t>(hovered_pin_idx)].pin_idx;
+                    ImGui::OpenPopup("##SchematicPinCtx");
+                } else if (!hovered_comp_id.empty()) {
+                    if (!viewport.selected_ids.contains(hovered_comp_id)) {
+                        viewport.selected_ids.clear();
+                        viewport.selected_ids.insert(hovered_comp_id);
+                    }
+                    viewport.selected_component_id = hovered_comp_id;
+                    viewport.ctx_comp_id = hovered_comp_id;
+                    ImGui::OpenPopup("##SchematicCompCtx");
+                } else {
+                    ImGui::OpenPopup("##SchematicCanvasCtx");
+                }
+            }
         }
 
         // Left-click tool actions
@@ -764,6 +1014,7 @@ SchematicEditResult draw_interactive_schematic_canvas(
                         viewport.wire_start_comp_id = hp.comp_id;
                         viewport.wire_start_pin_idx = hp.pin_idx;
                     } else {
+                        notify_undo();
                         std::string net_name;
                         if (connect_two_pins(
                                 project,
@@ -782,44 +1033,112 @@ SchematicEditResult draw_interactive_schematic_canvas(
                 }
             }
         } else {
-            // Select & Drag
+            // Select, Multi-Select (Shift+Click / Marquee Box), & Multi-Drag
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                if (hovered_pin_idx >= 0) {
-                    // Clicking a pin in Select mode selects its component (or quick-wires if Shift is held!)
-                    const auto& hp = all_pins[static_cast<std::size_t>(hovered_pin_idx)];
-                    viewport.selected_component_id = hp.comp_id;
-                } else {
-                    viewport.selected_component_id = hovered_comp_id;
-                    if (!hovered_comp_id.empty()) {
-                        const auto& pl = viewport.placements[hovered_comp_id];
-                        viewport.dragging = true;
-                        viewport.dragging_id = hovered_comp_id;
-                        viewport.drag_start_mouse = mouse;
-                        viewport.drag_orig_gx = pl.gx;
-                        viewport.drag_orig_gy = pl.gy;
+                const std::string clicked_id =
+                    (hovered_pin_idx >= 0) ? all_pins[static_cast<std::size_t>(hovered_pin_idx)].comp_id
+                                           : hovered_comp_id;
+                if (!clicked_id.empty()) {
+                    if (io.KeyShift) {
+                        if (viewport.selected_ids.contains(clicked_id)) {
+                            viewport.selected_ids.erase(clicked_id);
+                            if (viewport.selected_component_id == clicked_id) {
+                                viewport.selected_component_id =
+                                    viewport.selected_ids.empty() ? "" : *viewport.selected_ids.begin();
+                            }
+                        } else {
+                            viewport.selected_ids.insert(clicked_id);
+                            viewport.selected_component_id = clicked_id;
+                        }
+                    } else {
+                        if (!viewport.selected_ids.contains(clicked_id)) {
+                            viewport.selected_ids.clear();
+                            viewport.selected_ids.insert(clicked_id);
+                        }
+                        viewport.selected_component_id = clicked_id;
                     }
+                    // Start multi-component drag
+                    if (!viewport.selected_ids.empty()) {
+                        viewport.dragging = true;
+                        viewport.drag_undo_pushed = false;
+                        viewport.drag_start_mouse = mouse;
+                        viewport.drag_orig_positions.clear();
+                        for (const auto& sid : viewport.selected_ids) {
+                            if (auto it = viewport.placements.find(sid); it != viewport.placements.end()) {
+                                viewport.drag_orig_positions[sid] = ImVec2(it->second.gx, it->second.gy);
+                            }
+                        }
+                    }
+                } else {
+                    // Start marquee box-selection on empty canvas
+                    if (!io.KeyShift) {
+                        viewport.selected_ids.clear();
+                        viewport.selected_component_id.clear();
+                    }
+                    viewport.box_selecting = true;
+                    viewport.box_start_screen = mouse;
                 }
             }
             if (viewport.dragging) {
                 if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                     const float dgx = std::round((mouse.x - viewport.drag_start_mouse.x) / grid_px);
                     const float dgy = std::round((mouse.y - viewport.drag_start_mouse.y) / grid_px);
-                    if (auto it = viewport.placements.find(viewport.dragging_id); it != viewport.placements.end()) {
-                        it->second.gx = viewport.drag_orig_gx + dgx;
-                        it->second.gy = viewport.drag_orig_gy + dgy;
+                    if ((std::fabs(dgx) >= 0.5f || std::fabs(dgy) >= 0.5f) && !viewport.drag_undo_pushed) {
+                        notify_undo();
+                        viewport.drag_undo_pushed = true;
+                    }
+                    for (const auto& [sid, orig] : viewport.drag_orig_positions) {
+                        if (auto it = viewport.placements.find(sid); it != viewport.placements.end()) {
+                            it->second.gx = orig.x + dgx;
+                            it->second.gy = orig.y + dgy;
+                        }
                     }
                 }
                 if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
                     viewport.dragging = false;
-                    viewport.dragging_id.clear();
+                    viewport.drag_undo_pushed = false;
+                    viewport.drag_orig_positions.clear();
                 }
             }
+            if (viewport.box_selecting) {
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    const float x0 = std::min(viewport.box_start_screen.x, mouse.x);
+                    const float x1 = std::max(viewport.box_start_screen.x, mouse.x);
+                    const float y0 = std::min(viewport.box_start_screen.y, mouse.y);
+                    const float y1 = std::max(viewport.box_start_screen.y, mouse.y);
+                    if ((x1 - x0) > 6.0f || (y1 - y0) > 6.0f) {
+                        for (const auto& comp : project.components) {
+                            const auto& pl = viewport.placements[comp.id];
+                            const ImVec2 cp = grid_to_screen(origin, pl.gx, pl.gy, grid_px);
+                            if (cp.x >= x0 && cp.x <= x1 && cp.y >= y0 && cp.y <= y1) {
+                                viewport.selected_ids.insert(comp.id);
+                                if (viewport.selected_component_id.empty()) {
+                                    viewport.selected_component_id = comp.id;
+                                }
+                            }
+                        }
+                        if (!viewport.selected_ids.empty()) {
+                            edit.status_message = "Selected " + std::to_string(viewport.selected_ids.size()) + " part(s)";
+                        }
+                    }
+                    viewport.box_selecting = false;
+                }
+            }
+        }
+    } else {
+        if (viewport.dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            viewport.dragging = false;
+            viewport.drag_orig_positions.clear();
+        }
+        if (viewport.box_selecting && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            viewport.box_selecting = false;
         }
     }
 
     // Pin right-click context menu
     if (ImGui::BeginPopup("##SchematicPinCtx")) {
         auto assign_pin_net = [&](const std::string& net_val, const char* desc) {
+            notify_undo();
             for (auto& c : project.components) {
                 if (c.id == viewport.ctx_comp_id && viewport.ctx_pin_idx < c.pins.size()) {
                     c.pins[viewport.ctx_pin_idx].net_name = net_val;
@@ -838,6 +1157,165 @@ SchematicEditResult draw_interactive_schematic_canvas(
         if (ImGui::MenuItem("Connect to OUT")) assign_pin_net("out", "OUT");
         ImGui::Separator();
         if (ImGui::MenuItem("Disconnect Pin")) assign_pin_net("", "(floating)");
+        ImGui::EndPopup();
+    }
+
+    // Component / Selection right-click context menu (Quick Swap Value/Model, Replace with Template, Copy/Dup/Rotate/Delete)
+    if (ImGui::BeginPopup("##SchematicCompCtx")) {
+        layout::PsimComponent* primary = nullptr;
+        for (auto& c : project.components) {
+            if (c.id == viewport.ctx_comp_id) {
+                primary = &c;
+                break;
+            }
+        }
+        if (viewport.selected_ids.size() > 1) {
+            ImGui::TextDisabled("Selection (%zu parts)", viewport.selected_ids.size());
+        } else if (primary != nullptr) {
+            ImGui::TextDisabled("%s (%s %s)", primary->id.c_str(), primary->type.c_str(),
+                                format_value_label(primary->type, primary->value).c_str());
+        }
+        ImGui::Separator();
+
+        // Quick Change Value / Model submenu
+        if (primary != nullptr && viewport.selected_ids.size() == 1) {
+            auto apply_quick_val = [&](const char* val, bool is_model) {
+                notify_undo();
+                primary->value = val;
+                if (is_model) primary->model = val;
+                primary->footprint = layout::infer_default_footprint(primary->type, val);
+                edit.project_mutated = true;
+                edit.status_message = primary->id + " -> " + format_value_label(primary->type, val);
+            };
+            if (ImGui::BeginMenu("Change Value / Model")) {
+                if (primary->type == "R") {
+                    for (const char* v : {"100", "470", "1k", "2.2k", "4.7k", "10k", "22k", "47k", "100k", "470k", "1M"}) {
+                        if (ImGui::MenuItem(v, nullptr, primary->value == v)) apply_quick_val(v, false);
+                    }
+                } else if (primary->type == "C") {
+                    for (const char* v : {"100pF", "220pF", "470pF", "1nF", "4.7nF", "10nF", "22nF", "47nF", "100nF", "1uF", "10uF", "22uF", "100uF"}) {
+                        if (ImGui::MenuItem(v, nullptr, primary->value == v)) apply_quick_val(v, false);
+                    }
+                } else if (primary->type == "Pot") {
+                    for (const char* v : {"10k", "25k", "50k", "100k", "250k", "500k", "1M"}) {
+                        if (ImGui::MenuItem(v, nullptr, primary->value == v)) apply_quick_val(v, false);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Taper: Linear", nullptr, primary->pot_taper == "linear")) {
+                        notify_undo();
+                        primary->pot_taper = "linear";
+                        edit.project_mutated = true;
+                    }
+                    if (ImGui::MenuItem("Taper: Logarithmic (Audio)", nullptr, primary->pot_taper == "log")) {
+                        notify_undo();
+                        primary->pot_taper = "log";
+                        edit.project_mutated = true;
+                    }
+                } else if (primary->type == "Diode") {
+                    for (const char* m : {"1N4148", "1N34A", "LED", "1N4001"}) {
+                        if (ImGui::MenuItem(m, nullptr, primary->model == m || primary->value == m)) apply_quick_val(m, true);
+                    }
+                } else if (primary->type == "OpAmp" || primary->type == "IC") {
+                    for (const char* m : {"TL072", "JRC4558", "NE5532", "LM741", "LM308", "LM386"}) {
+                        if (ImGui::MenuItem(m, nullptr, primary->model == m || primary->value == m)) apply_quick_val(m, true);
+                    }
+                } else if (primary->type == "BJT") {
+                    for (const char* m : {"2N3904", "2N5088", "BC547"}) {
+                        if (ImGui::MenuItem(m, nullptr, primary->model == m || primary->value == m)) apply_quick_val(m, true);
+                    }
+                } else if (primary->type == "JFET") {
+                    for (const char* m : {"J201", "2N5457"}) {
+                        if (ImGui::MenuItem(m, nullptr, primary->model == m || primary->value == m)) apply_quick_val(m, true);
+                    }
+                } else if (primary->type == "Triode") {
+                    for (const char* m : {"12AX7", "12AU7", "12AT7", "6N2P"}) {
+                        if (ImGui::MenuItem(m, nullptr, primary->model == m || primary->value == m)) apply_quick_val(m, true);
+                    }
+                }
+                ImGui::EndMenu();
+            }
+        }
+
+        // Replace Selected Component or Block with any Template (preserving IN/OUT wiring!)
+        if (ImGui::BeginMenu("Replace with Template")) {
+            const auto& tpls = circuit_templates();
+            for (std::size_t ti = 0; ti < tpls.size(); ++ti) {
+                if (ImGui::MenuItem(tpls[ti].name, tpls[ti].category)) {
+                    replace_selection_with_template(static_cast<int>(ti));
+                }
+            }
+            ImGui::EndMenu();
+        }
+
+        ImGui::Separator();
+        if (ImGui::MenuItem("Rotate 90\xC2\xB0", "R")) {
+            const std::size_t n = rotate_selection();
+            edit.status_message = "Rotated " + std::to_string(n) + " part(s)";
+        }
+        if (ImGui::MenuItem("Copy", "Ctrl+C")) {
+            const std::size_t n = copy_selection_to_clipboard();
+            edit.status_message = "Copied " + std::to_string(n) + " part(s)";
+        }
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
+            if (copy_selection_to_clipboard() > 0) {
+                const std::size_t n = paste_clipboard_at(viewport.ctx_click_grid.x + 4.0f, viewport.ctx_click_grid.y + 4.0f);
+                edit.status_message = "Duplicated " + std::to_string(n) + " part(s)";
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Delete", "Del")) {
+            const std::size_t n = delete_selection();
+            edit.status_message = "Deleted " + std::to_string(n) + " part(s)";
+        }
+        ImGui::EndPopup();
+    }
+
+    // Empty Canvas right-click context menu (Paste, Insert Template Here, Add Part Here, Select All)
+    if (ImGui::BeginPopup("##SchematicCanvasCtx")) {
+        if (ImGui::MenuItem("Paste Here", "Ctrl+V", false, !viewport.clipboard.empty())) {
+            const std::size_t n = paste_clipboard_at(viewport.ctx_click_grid.x, viewport.ctx_click_grid.y);
+            edit.status_message = "Pasted " + std::to_string(n) + " part(s)";
+        }
+        if (ImGui::BeginMenu("Insert Template Here")) {
+            const auto& tpls = circuit_templates();
+            for (std::size_t ti = 0; ti < tpls.size(); ++ti) {
+                if (ImGui::MenuItem(tpls[ti].name, tpls[ti].category)) {
+                    notify_undo();
+                    edit.status_message = stamp_template_into_project(
+                        static_cast<int>(ti), project, viewport,
+                        viewport.ctx_click_grid.x, viewport.ctx_click_grid.y);
+                    edit.project_mutated = true;
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Add Part Here")) {
+            const auto& catalog = component_catalog();
+            for (std::size_t ci = 0; ci < catalog.size(); ++ci) {
+                if (std::string_view(catalog[ci].type) == "Terminal") continue;
+                if (ImGui::MenuItem(catalog[ci].display_name, catalog[ci].default_value)) {
+                    notify_undo();
+                    edit.dropped_catalog_index = static_cast<int>(ci);
+                    edit.dropped_gx = viewport.ctx_click_grid.x;
+                    edit.dropped_gy = viewport.ctx_click_grid.y;
+                    edit.project_mutated = true;
+                }
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Select All", "Ctrl+A")) {
+            viewport.selected_ids.clear();
+            for (const auto& c : project.components) {
+                viewport.selected_ids.insert(c.id);
+                if (viewport.selected_component_id.empty()) viewport.selected_component_id = c.id;
+            }
+        }
+        if (ImGui::MenuItem("Auto-Arrange Schematic")) {
+            notify_undo();
+            auto_arrange_schematic(project, viewport);
+            edit.status_message = "Auto-arranged schematic";
+        }
         ImGui::EndPopup();
     }
 
@@ -980,7 +1458,7 @@ SchematicEditResult draw_interactive_schematic_canvas(
     for (const auto& comp : project.components) {
         const auto& pl = viewport.placements[comp.id];
         const ImVec2 cp = grid_to_screen(origin, pl.gx, pl.gy, grid_px);
-        const bool is_sel = (comp.id == viewport.selected_component_id);
+        const bool is_sel = viewport.selected_ids.contains(comp.id) || (comp.id == viewport.selected_component_id);
 
         if (is_sel) {
             const float pad = 1.85f * grid_px;
@@ -1065,6 +1543,14 @@ SchematicEditResult draw_interactive_schematic_canvas(
         if (is_hov || viewport.tool == SchematicTool::Wire) {
             dl->AddCircle(ps.pos, pin_r + 2.0f, accent_col, 12, 1.4f);
         }
+    }
+
+    // Draw Marquee Box-Selection rectangle if active
+    if (viewport.box_selecting) {
+        const ImVec2 b0(std::min(viewport.box_start_screen.x, mouse.x), std::min(viewport.box_start_screen.y, mouse.y));
+        const ImVec2 b1(std::max(viewport.box_start_screen.x, mouse.x), std::max(viewport.box_start_screen.y, mouse.y));
+        dl->AddRectFilled(b0, b1, paper ? IM_COL32(79, 70, 229, 36) : IM_COL32(99, 102, 241, 46), 3.0f);
+        dl->AddRect(b0, b1, accent_col, 3.0f, 0, 1.5f);
     }
 
     dl->PopClipRect();

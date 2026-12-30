@@ -702,6 +702,78 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     tonegrid::ui::auto_arrange_schematic(active_project, schematic_viewport);
     trigger_live_dsp_rebuild();
 
+    // Global Undo / Redo snapshot history (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z)
+    struct EditorSnapshot {
+        tonegrid::layout::PsimProject project;
+        tonegrid::layout::Board board;
+        std::unordered_map<std::string, tonegrid::ui::SchematicPlacement> schematic_placements;
+    };
+    constexpr std::size_t kMaxUndoDepth = 64;
+    std::vector<EditorSnapshot> undo_stack;
+    std::vector<EditorSnapshot> redo_stack;
+    bool board_drag_undo_pushed = false;
+
+    auto push_undo_snapshot = [&]() {
+        if (undo_stack.size() >= kMaxUndoDepth) {
+            undo_stack.erase(undo_stack.begin());
+        }
+        undo_stack.push_back(EditorSnapshot{
+            .project = active_project,
+            .board = active_board,
+            .schematic_placements = schematic_viewport.placements,
+        });
+        redo_stack.clear();
+    };
+
+    auto apply_editor_snapshot = [&](EditorSnapshot&& snap) {
+        active_project = std::move(snap.project);
+        active_board = std::move(snap.board);
+        router_board_type = active_board.type();
+        schematic_viewport.placements = std::move(snap.schematic_placements);
+        schematic_viewport.selected_ids.clear();
+        schematic_viewport.selected_component_id.clear();
+        canvas_viewport.selected_component_id.clear();
+        prop_synced_id.clear();
+        strncpy_s(meta_name_buf, sizeof(meta_name_buf), active_project.meta.name.c_str(), _TRUNCATE);
+        strncpy_s(meta_author_buf, sizeof(meta_author_buf), active_project.meta.author.c_str(), _TRUNCATE);
+        active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
+        active_validation = tonegrid::layout::validate_layout(active_board, active_layout_netlist);
+        active_bom = tonegrid::ui::build_bom_from_netlist(active_layout_netlist);
+        trigger_live_dsp_rebuild();
+    };
+
+    auto perform_undo = [&]() {
+        if (undo_stack.empty()) {
+            status_toast = "Nothing to undo";
+            return;
+        }
+        redo_stack.push_back(EditorSnapshot{
+            .project = active_project,
+            .board = active_board,
+            .schematic_placements = schematic_viewport.placements,
+        });
+        EditorSnapshot prev = std::move(undo_stack.back());
+        undo_stack.pop_back();
+        apply_editor_snapshot(std::move(prev));
+        status_toast = "Undo (" + std::to_string(undo_stack.size()) + " steps left)";
+    };
+
+    auto perform_redo = [&]() {
+        if (redo_stack.empty()) {
+            status_toast = "Nothing to redo";
+            return;
+        }
+        undo_stack.push_back(EditorSnapshot{
+            .project = active_project,
+            .board = active_board,
+            .schematic_placements = schematic_viewport.placements,
+        });
+        EditorSnapshot next = std::move(redo_stack.back());
+        redo_stack.pop_back();
+        apply_editor_snapshot(std::move(next));
+        status_toast = "Redo (" + std::to_string(redo_stack.size()) + " left)";
+    };
+
     // Spectrum & AI Debugger state
     tonegrid::dsp::SpectrumAnalyzer::SpectrumSnapshot spectrum_snapshot{};
     std::string ai_analysis_output =
@@ -941,6 +1013,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+
+        // Global Ctrl+Z (Undo) and Ctrl+Y / Ctrl+Shift+Z (Redo) hotkeys
+        if (!io.WantTextInput && io.KeyCtrl) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Z)) {
+                if (io.KeyShift) perform_redo();
+                else perform_undo();
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Y)) {
+                perform_redo();
+            }
+        }
 
         const auto status = audio_io.status();
         const auto spice_info = dsp_engine.spice_processor().info();
@@ -1486,6 +1568,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                     ImGui::TextWrapped("%s", tpl.summary);
 
                                     if (ImGui::SmallButton("+ Add to Sheet")) {
+                                        push_undo_snapshot();
                                         float drop_x = 0.0f;
                                         for (const auto& [_, pl] : schematic_viewport.placements) {
                                             drop_x = std::max(drop_x, pl.gx + 10.0f);
@@ -1574,38 +1657,52 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             ImGui::SameLine(0.0f, 3.0f);
                             sch_tool_btn("Wire", tonegrid::ui::SchematicTool::Wire);
 
-                            ImGui::SameLine(0.0f, 8.0f);
-                            if (ImGui::Button("Auto-Arrange")) {
+                            ImGui::SameLine(0.0f, 6.0f);
+                            ImGui::BeginDisabled(undo_stack.empty());
+                            if (ImGui::Button("Undo")) perform_undo();
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Undo (Ctrl+Z)");
+                            ImGui::EndDisabled();
+                            ImGui::SameLine(0.0f, 2.0f);
+                            ImGui::BeginDisabled(redo_stack.empty());
+                            if (ImGui::Button("Redo")) perform_redo();
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Redo (Ctrl+Y)");
+                            ImGui::EndDisabled();
+
+                            ImGui::SameLine(0.0f, 6.0f);
+                            if (ImGui::Button("Arrange")) {
+                                push_undo_snapshot();
                                 tonegrid::ui::auto_arrange_schematic(active_project, schematic_viewport);
                             }
                             ImGui::SameLine(0.0f, 4.0f);
-                            if (ImGui::Button("New Sheet")) {
+                            if (ImGui::Button("Blank")) {
+                                push_undo_snapshot();
                                 active_project = tonegrid::layout::PsimProject{};
                                 active_project.meta.name = "Custom Pedal";
                                 active_project.meta.author = "ToneGrid User";
                                 active_project.meta.supply_voltage = 9.0;
                                 strncpy_s(meta_name_buf, sizeof(meta_name_buf), active_project.meta.name.c_str(), _TRUNCATE);
                                 schematic_viewport.placements.clear();
+                                schematic_viewport.selected_ids.clear();
                                 schematic_viewport.selected_component_id.clear();
                                 canvas_viewport.selected_component_id.clear();
                                 prop_synced_id.clear();
                                 selected_preset_idx = -1;
                                 active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
                                 active_bom.clear();
-                                status_toast = "New blank schematic sheet — drag parts from left!";
+                                status_toast = "New blank schematic sheet — drag parts or templates from left!";
                             }
-                            ImGui::SameLine(0.0f, 8.0f);
-                            ImGui::Checkbox("Paper", &schematic_viewport.paper_mode);
                             ImGui::SameLine(0.0f, 6.0f);
-                            if (ImGui::Button("-##szout", ImVec2(24.0f, 0.0f))) {
+                            ImGui::Checkbox("Paper", &schematic_viewport.paper_mode);
+                            ImGui::SameLine(0.0f, 4.0f);
+                            if (ImGui::Button("-##szout", ImVec2(22.0f, 0.0f))) {
                                 schematic_viewport.zoom = std::clamp(schematic_viewport.zoom / 1.15f, 0.35f, 2.6f);
                             }
                             ImGui::SameLine(0.0f, 2.0f);
-                            if (ImGui::Button("Fit##sfit", ImVec2(34.0f, 0.0f))) {
+                            if (ImGui::Button("Fit##sfit", ImVec2(30.0f, 0.0f))) {
                                 schematic_viewport.needs_auto_fit = true;
                             }
                             ImGui::SameLine(0.0f, 2.0f);
-                            if (ImGui::Button("+##szin", ImVec2(24.0f, 0.0f))) {
+                            if (ImGui::Button("+##szin", ImVec2(22.0f, 0.0f))) {
                                 schematic_viewport.zoom = std::clamp(schematic_viewport.zoom * 1.15f, 0.35f, 2.6f);
                             }
                         }
@@ -1614,7 +1711,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
                         const ImVec2 avail = ImGui::GetContentRegionAvail();
                         const auto sch_edit = tonegrid::ui::draw_interactive_schematic_canvas(
-                            active_project, schematic_viewport, ImVec2(avail.x, avail.y - 24.0f));
+                            active_project, schematic_viewport, ImVec2(avail.x, avail.y - 24.0f), push_undo_snapshot);
                         canvas_viewport.selected_component_id = schematic_viewport.selected_component_id;
 
                         if (sch_edit.project_mutated) {
@@ -1689,7 +1786,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         }
 
                         ImGui::TextDisabled(
-                            "Drag parts onto sheet | Wire: click 2 pins | Right-click pin: GND/VCC/IN/OUT | R: Rotate | Del: Delete%s%s",
+                            "Box-Select | Ctrl+Z/Y Undo/Redo | Ctrl+C/V/D Copy/Dup | R Rotate | Del | Right-click: Swap Template%s%s",
                             status_toast.empty() ? "" : " | ",
                             status_toast.c_str());
                     } else {
@@ -1807,13 +1904,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     ImGui::EndChild();
                     ImGui::PopStyleColor();
 
-                    // Infinite Canvas Viewport with Drag-and-Drop, Wire, Cut, Rotate, Delete
+                    // Infinite Canvas Viewport with Drag-and-Drop, Wire, Cut, Rotate, Delete + Undo snapshot
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
+                    EditorSnapshot pre_board_snap{
+                        .project = active_project,
+                        .board = active_board,
+                        .schematic_placements = schematic_viewport.placements,
+                    };
                     const auto canvas_edit = tonegrid::ui::draw_interactive_board_canvas(
                         active_board, active_validation, canvas_viewport, ImVec2(avail.x, avail.y - 24.0f));
                     schematic_viewport.selected_component_id = canvas_viewport.selected_component_id;
+                    if (!canvas_viewport.dragging_component) {
+                        board_drag_undo_pushed = false;
+                    }
 
                     if (canvas_edit.board_mutated) {
+                        if (!canvas_viewport.dragging_component || !board_drag_undo_pushed) {
+                            if (undo_stack.size() >= kMaxUndoDepth) undo_stack.erase(undo_stack.begin());
+                            undo_stack.push_back(std::move(pre_board_snap));
+                            redo_stack.clear();
+                            if (canvas_viewport.dragging_component) board_drag_undo_pushed = true;
+                        }
                         if (canvas_edit.dropped_catalog_index >= 0) {
                             const auto& catalog = tonegrid::ui::component_catalog();
                             if (static_cast<std::size_t>(canvas_edit.dropped_catalog_index) < catalog.size()) {
@@ -2054,6 +2165,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                             tonegrid::layout::format_engineering_pretty(sel_psim->type, preview_num).c_str());
                                         ImGui::PopFont();
                                         if (commit_val && sel_psim->value != prop_value_buf) {
+                                            push_undo_snapshot();
                                             sel_psim->value = prop_value_buf;
                                             sel_psim->footprint = tonegrid::layout::infer_default_footprint(sel_psim->type, sel_psim->value);
                                             if (sel_placed != nullptr) {
@@ -2086,6 +2198,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         for (int mi = 0; mi < model_count; ++mi) {
                                             const bool msel = (sel_psim->model == models[mi] || sel_psim->value == models[mi]);
                                             if (ImGui::Selectable(models[mi], msel)) {
+                                                push_undo_snapshot();
                                                 sel_psim->model = models[mi];
                                                 sel_psim->value = models[mi];
                                                 sel_psim->footprint = tonegrid::layout::infer_default_footprint(sel_psim->type, models[mi]);
@@ -2113,6 +2226,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 ImGui::PopFont();
 
                                 if (ImGui::Button("Rotate 90\xC2\xB0 (R)", ImVec2(124.0f, 26.0f))) {
+                                    push_undo_snapshot();
                                     if (active_mode == WorkspaceMode::Design) {
                                         if (auto it = schematic_viewport.placements.find(sel_psim->id);
                                             it != schematic_viewport.placements.end()) {
@@ -2131,6 +2245,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 ImGui::SameLine();
                                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.16f, 0.18f, 0.90f));
                                 if (ImGui::Button("Delete", ImVec2(114.0f, 26.0f))) {
+                                    push_undo_snapshot();
                                     const std::string del_id = sel_psim->id;
                                     active_board.remove_component(del_id);
                                     schematic_viewport.placements.erase(del_id);
@@ -2188,6 +2303,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                                              ImGuiInputTextFlags_EnterReturnsTrue) ||
                                             ImGui::IsItemDeactivatedAfterEdit()) {
                                             if (sel_psim->pins[pi].net_name != net_buf) {
+                                                push_undo_snapshot();
                                                 sel_psim->pins[pi].net_name = net_buf;
                                                 pin_net_edited = true;
                                             }
