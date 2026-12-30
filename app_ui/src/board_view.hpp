@@ -22,6 +22,7 @@ struct CanvasViewport {
     ImVec2 pan{80.0f, 70.0f};
     float zoom = 1.0f;
     bool show_labels = true;
+    bool show_values = false; // Compact ID by default; auto-expands at high zoom or when checked
     CanvasTool tool = CanvasTool::Select;
     std::string selected_component_id;
 

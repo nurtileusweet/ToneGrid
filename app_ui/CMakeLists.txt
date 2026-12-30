@@ -65,6 +65,7 @@ add_executable(ToneGrid WIN32
     src/ic_database.cpp
     src/image_importer.cpp
     src/main.cpp
+    src/schematic_view.cpp
     src/spectrum_view.cpp
     src/theme.cpp
     src/tonegrid.rc

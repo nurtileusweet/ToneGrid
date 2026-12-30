@@ -27,8 +27,19 @@ struct LayoutCandidate {
     LayoutMetrics metrics;
 };
 
+enum class StripboardStyle : std::uint8_t {
+    Auto = 0,          // Generate multiple variants and pick lowest penalty
+    CompactPacked = 1, // Pack non-overlapping nets with track cuts (minimal rows)
+    AllNetsNoCuts = 2, // 1 dedicated copper strip per net (uses more rows, 0 track cuts)
+    LongSpaced = 3,    // Extended horizontal length (2x spacing, easy to read & solder)
+    LargeBoard = 4,    // Generous multi-row + extended-length stripboard
+};
+
 struct AutoRouteOptions {
     BoardType board_type = BoardType::Stripboard;
+    StripboardStyle stripboard_style = StripboardStyle::Auto;
+    int min_columns = 0; // Optional minimum stripboard width (columns)
+    int min_rows = 0;    // Optional minimum stripboard height (rows)
     int max_candidates = 3;
     int sa_iterations = 1200;
     std::uint32_t seed = 1337;

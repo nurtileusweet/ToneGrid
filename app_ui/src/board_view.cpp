@@ -582,7 +582,12 @@ CanvasEditResult draw_interactive_board_canvas(
         dl->AddCircleFilled(pb, 4.5f * viewport.zoom, colors::kLedGreen, 12);
     }
 
-    // 10. External terminals
+    // 10. External terminals with high-contrast badge pills (readable on BOTH light breadboard and dark stripboard!)
+    std::vector<ImVec4> placed_label_rects;
+    auto rects_overlap = [](const ImVec4& a, const ImVec4& b) -> bool {
+        return !(a.z + 3.0f < b.x || a.x - 3.0f > b.z || a.w + 2.0f < b.y || a.y - 2.0f > b.w);
+    };
+
     for (const auto& term : board.terminals()) {
         if (!board.in_bounds(term.pos)) continue;
         const ImVec2 pt = grid_to_screen(board_origin, term.pos, board.type(), cell_pitch);
@@ -590,10 +595,32 @@ CanvasEditResult draw_interactive_board_canvas(
         dl->AddCircleFilled(pt, 6.8f * viewport.zoom, col, 16);
         dl->AddCircle(pt, 6.8f * viewport.zoom, IM_COL32(255, 255, 255, 235), 16, 1.5f);
         if (viewport.show_labels) {
-            const std::string tag = (term.net_name == "0") ? "GND" : term.net_name;
-            dl->AddText(ImVec2(pt.x - 10.0f, pt.y - 20.0f * viewport.zoom), IM_COL32(243, 244, 246, 245), tag.c_str());
+            std::string tag = term.net_name;
+            if (tag == "0") tag = "GND";
+            else if (tag == "in") tag = "IN";
+            else if (tag == "out") tag = "OUT";
+            else if (tag == "vcc") tag = "+V";
+            const ImVec2 ts = ImGui::CalcTextSize(tag.c_str());
+            const float lx = pt.x - ts.x * 0.5f;
+            const float ly = pt.y - ts.y - 10.0f * viewport.zoom;
+            const ImVec4 pill(lx - 4.0f, ly - 1.5f, lx + ts.x + 4.0f, ly + ts.y + 1.5f);
+            dl->AddRectFilled(ImVec2(pill.x, pill.y), ImVec2(pill.z, pill.w), IM_COL32(16, 18, 26, 235), 4.0f);
+            dl->AddRect(ImVec2(pill.x, pill.y), ImVec2(pill.z, pill.w), col, 4.0f, 0, 1.2f);
+            dl->AddText(ImVec2(lx, ly), IM_COL32(248, 250, 252, 255), tag.c_str());
+            placed_label_rects.push_back(pill);
         }
     }
+
+    // Collect deferred component labels for a dedicated non-overlapping pass after all bodies are drawn
+    struct PendingLabel {
+        std::string text;
+        ImVec2 anchor;
+        float min_y = 0.0f;
+        float max_y = 0.0f;
+        bool is_selected = false;
+    };
+    std::vector<PendingLabel> pending_labels;
+    const bool show_full_values = viewport.show_values || (viewport.zoom >= 1.40f);
 
     // 11. Placed components with realistic vector graphics
     for (const auto& comp : board.components()) {
@@ -692,21 +719,47 @@ CanvasEditResult draw_interactive_board_canvas(
             }
         } else {
             if (comp.type == "OpAmp" || comp.type == "IC") {
-                // Realistic black DIP-8 package spanning its pin bounding box
-                const float pad_x = (pts.size() >= 6) ? (4.0f * viewport.zoom) : (22.0f * viewport.zoom);
-                const float pad_y = (pts.size() >= 6) ? (3.0f * viewport.zoom) : (14.0f * viewport.zoom);
-                const ImVec2 b0(
-                    (pts.size() >= 6) ? (min_x - pad_x) : (cx - pad_x),
-                    (pts.size() >= 6) ? (min_y + pad_y) : (cy - pad_y));
-                const ImVec2 b1(
-                    (pts.size() >= 6) ? (max_x + pad_x) : (cx + pad_x),
-                    (pts.size() >= 6) ? (max_y - pad_y) : (cy + pad_y));
-
-                // Metallic DIP-8 legs
-                for (const auto& pt : pts) {
-                    dl->AddLine(pt, ImVec2(std::clamp(pt.x, b0.x, b1.x), std::clamp(pt.y, b0.y, b1.y)),
-                                IM_COL32(204, 210, 222, 255), 3.4f * viewport.zoom);
+                // Realistic black DIP-8 package straddling the breadboard trench (1-4 bottom, 8-5 top)
+                ImVec2 b0{}, b1{};
+                if (board.type() == layout::BoardType::Breadboard && !comp.pins.empty()) {
+                    // Find base column of the 4-column DIP-8 footprint
+                    int min_col = 100000;
+                    int max_col = -100000;
+                    for (const auto& pin : comp.pins) {
+                        min_col = std::min(min_col, pin.pos.col);
+                        max_col = std::max(max_col, pin.pos.col);
+                    }
+                    const int span_end = std::max(max_col, min_col + 3);
+                    const ImVec2 tl = grid_to_screen(board_origin, {min_col, 6}, board.type(), cell_pitch);
+                    const ImVec2 br = grid_to_screen(board_origin, {span_end, 7}, board.type(), cell_pitch);
+                    b0 = ImVec2(tl.x - cell_pitch * 0.22f, tl.y + cell_pitch * 0.24f);
+                    b1 = ImVec2(br.x + cell_pitch * 0.22f, br.y - cell_pitch * 0.24f);
+                    // Draw all 8 metallic DIP-8 legs (pins 1-4 bottom row 7, pins 8-5 top row 6)
+                    for (int k = 0; k < 4; ++k) {
+                        const ImVec2 p_top = grid_to_screen(board_origin, {min_col + k, 6}, board.type(), cell_pitch);
+                        const ImVec2 p_bot = grid_to_screen(board_origin, {min_col + k, 7}, board.type(), cell_pitch);
+                        dl->AddLine(p_top, ImVec2(p_top.x, b0.y), IM_COL32(198, 206, 220, 255), 3.2f * viewport.zoom);
+                        dl->AddLine(p_bot, ImVec2(p_bot.x, b1.y), IM_COL32(198, 206, 220, 255), 3.2f * viewport.zoom);
+                    }
+                    cx = 0.5f * (b0.x + b1.x);
+                    cy = 0.5f * (b0.y + b1.y);
+                    min_y = std::min(min_y, tl.y);
+                    max_y = std::max(max_y, br.y);
+                } else {
+                    const float pad_x = (pts.size() >= 6) ? (4.0f * viewport.zoom) : (22.0f * viewport.zoom);
+                    const float pad_y = (pts.size() >= 6) ? (3.0f * viewport.zoom) : (14.0f * viewport.zoom);
+                    b0 = ImVec2(
+                        (pts.size() >= 6) ? (min_x - pad_x) : (cx - pad_x),
+                        (pts.size() >= 6) ? (min_y + pad_y) : (cy - pad_y));
+                    b1 = ImVec2(
+                        (pts.size() >= 6) ? (max_x + pad_x) : (cx + pad_x),
+                        (pts.size() >= 6) ? (max_y - pad_y) : (cy + pad_y));
+                    for (const auto& pt : pts) {
+                        dl->AddLine(pt, ImVec2(std::clamp(pt.x, b0.x, b1.x), std::clamp(pt.y, b0.y, b1.y)),
+                                    IM_COL32(204, 210, 222, 255), 3.4f * viewport.zoom);
+                    }
                 }
+
                 dl->AddRectFilled(b0, b1, IM_COL32(22, 24, 30, 255), 3.0f);
                 dl->AddRect(b0, b1, IM_COL32(95, 102, 118, 255), 3.0f, 0, 1.5f);
                 // Semicircular orientation notch on left edge + Pin 1 white dot
@@ -721,18 +774,27 @@ CanvasEditResult draw_interactive_board_canvas(
                     IM_COL32(210, 214, 224, 235),
                     marking.c_str());
             } else {
+                // For 3-pin Pot / BJT / JFET on straight 1-2-3 breadboard pins, offset body cleanly above the pins
+                float body_cx = cx;
+                float body_cy = cy;
+                const bool straight_row = (pts.size() == 3 && std::fabs(max_y - min_y) < 4.0f);
+                if (straight_row) {
+                    body_cy = cy - ((comp.type == "Pot") ? (18.0f * viewport.zoom) : (13.0f * viewport.zoom));
+                }
                 for (const auto& pt : pts) {
-                    dl->AddLine(pt, ImVec2(cx, cy), IM_COL32(204, 210, 222, 225), 2.1f * viewport.zoom);
+                    dl->AddLine(pt, ImVec2(body_cx, body_cy), IM_COL32(190, 198, 212, 235), 2.2f * viewport.zoom);
                 }
                 if (comp.type == "Pot") {
-                    dl->AddCircleFilled(ImVec2(cx, cy), 13.0f * viewport.zoom, IM_COL32(42, 128, 152, 255), 22);
-                    dl->AddCircle(ImVec2(cx, cy), 13.0f * viewport.zoom, IM_COL32(118, 212, 232, 255), 22, 1.5f);
-                    dl->AddLine(ImVec2(cx, cy), ImVec2(cx + 6.0f * viewport.zoom, cy - 6.0f * viewport.zoom), IM_COL32(245, 248, 255, 255), 2.0f);
+                    dl->AddCircleFilled(ImVec2(body_cx, body_cy), 14.5f * viewport.zoom, IM_COL32(36, 122, 148, 255), 24);
+                    dl->AddCircle(ImVec2(body_cx, body_cy), 14.5f * viewport.zoom, IM_COL32(126, 218, 238, 255), 24, 1.6f);
+                    dl->AddLine(ImVec2(body_cx, body_cy), ImVec2(body_cx + 7.0f * viewport.zoom, body_cy - 7.0f * viewport.zoom), IM_COL32(245, 248, 255, 255), 2.2f);
                 } else {
-                    // TO-92 BJT / JFET
-                    dl->AddCircleFilled(ImVec2(cx, cy), 11.0f * viewport.zoom, IM_COL32(34, 38, 46, 255), 18);
-                    dl->AddCircle(ImVec2(cx, cy), 11.0f * viewport.zoom, IM_COL32(105, 114, 130, 255), 18, 1.5f);
+                    // TO-92 BJT / JFET D-shaped body
+                    dl->AddCircleFilled(ImVec2(body_cx, body_cy), 10.5f * viewport.zoom, IM_COL32(30, 34, 42, 255), 18);
+                    dl->AddCircle(ImVec2(body_cx, body_cy), 10.5f * viewport.zoom, IM_COL32(115, 124, 140, 255), 18, 1.5f);
                 }
+                cy = body_cy;
+                min_y = std::min(min_y, body_cy - 14.0f * viewport.zoom);
             }
         }
 
@@ -745,18 +807,67 @@ CanvasEditResult draw_interactive_board_canvas(
         }
 
         if (viewport.show_labels) {
-            const std::string tag = comp.id + " " + format_value_label(comp.type, comp.value_label);
-            const ImVec2 ts = ImGui::CalcTextSize(tag.c_str());
-            const float lbl_y = (comp.type == "OpAmp" || comp.type == "IC")
-                                    ? (min_y - ts.y - 6.0f * viewport.zoom)
-                                    : (cy - ts.y * 0.5f);
-            dl->AddRectFilled(
-                ImVec2(cx - ts.x * 0.5f - 4.0f, lbl_y - 1.5f),
-                ImVec2(cx + ts.x * 0.5f + 4.0f, lbl_y + ts.y + 1.5f),
-                IM_COL32(14, 16, 22, 220),
-                4.0f);
-            dl->AddText(ImVec2(cx - ts.x * 0.5f, lbl_y), colors::kTextPrimary, tag.c_str());
+            const std::string tag = show_full_values
+                                        ? (comp.id + " " + format_value_label(comp.type, comp.value_label))
+                                        : comp.id;
+            pending_labels.push_back(PendingLabel{
+                .text = tag,
+                .anchor = ImVec2(cx, cy),
+                .min_y = min_y,
+                .max_y = max_y,
+                .is_selected = is_selected,
+            });
         }
+    }
+
+    // 11b. Non-overlapping component label pass (prevents pill pile-ups!)
+    for (const auto& lbl : pending_labels) {
+        const ImVec2 ts = ImGui::CalcTextSize(lbl.text.c_str());
+        const float pw = ts.x + 8.0f;
+        const float ph = ts.y + 3.0f;
+        const float step_y = ph + 3.0f;
+
+        const ImVec2 candidates[] = {
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.min_y - ph - 4.0f),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.max_y + 4.0f),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.anchor.y - ph * 0.5f),
+            ImVec2(lbl.anchor.x + 12.0f * viewport.zoom, lbl.anchor.y - ph * 0.5f),
+            ImVec2(lbl.anchor.x - pw - 12.0f * viewport.zoom, lbl.anchor.y - ph * 0.5f),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.min_y - ph - 4.0f - step_y),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.max_y + 4.0f + step_y),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.min_y - ph - 4.0f - 2.0f * step_y),
+            ImVec2(lbl.anchor.x - pw * 0.5f, lbl.max_y + 4.0f + 2.0f * step_y),
+        };
+
+        ImVec4 chosen(candidates[0].x, candidates[0].y, candidates[0].x + pw, candidates[0].y + ph);
+        bool placed_clean = false;
+        for (const auto& cpos : candidates) {
+            const ImVec4 cand(cpos.x, cpos.y, cpos.x + pw, cpos.y + ph);
+            bool hit = false;
+            for (const auto& existing : placed_label_rects) {
+                if (rects_overlap(cand, existing)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) {
+                chosen = cand;
+                placed_clean = true;
+                break;
+            }
+        }
+        (void)placed_clean;
+        placed_label_rects.push_back(chosen);
+
+        const ImVec2 pill_center(0.5f * (chosen.x + chosen.z), 0.5f * (chosen.y + chosen.w));
+        if (std::hypot(pill_center.x - lbl.anchor.x, pill_center.y - lbl.anchor.y) > 22.0f * viewport.zoom) {
+            dl->AddLine(lbl.anchor, pill_center, IM_COL32(148, 163, 184, 140), 1.0f);
+        }
+        const ImU32 bg = lbl.is_selected ? IM_COL32(62, 64, 165, 240) : IM_COL32(15, 17, 24, 232);
+        const ImU32 brd = lbl.is_selected ? colors::kAccent : IM_COL32(72, 78, 96, 200);
+        dl->AddRectFilled(ImVec2(chosen.x, chosen.y), ImVec2(chosen.z, chosen.w), bg, 4.0f);
+        dl->AddRect(ImVec2(chosen.x, chosen.y), ImVec2(chosen.z, chosen.w), brd, 4.0f, 0, 1.0f);
+        dl->AddText(ImVec2(chosen.x + 4.0f, chosen.y + 1.5f), colors::kTextPrimary, lbl.text.c_str());
     }
 
     dl->PopClipRect();

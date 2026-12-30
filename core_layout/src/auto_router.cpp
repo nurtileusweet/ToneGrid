@@ -118,6 +118,8 @@ bool build_stripboard_variant(
     std::uint32_t seed,
     bool enable_track_cut_packing,
     int col_spacing,
+    int min_columns,
+    int min_rows,
     const std::string& label,
     LayoutCandidate& out_candidate) {
     const auto nets = collect_all_nets(netlist);
@@ -344,9 +346,10 @@ bool build_stripboard_variant(
     for (int rr : row_remap) {
         final_rows = std::max(final_rows, rr + 1);
     }
-    const int final_cols = std::max(8, cur_col + 1);
+    final_rows = std::max({2, final_rows, min_rows});
+    const int final_cols = std::max({8, cur_col + 1, min_columns});
 
-    Board board = Board::create_stripboard(final_cols, std::max(2, final_rows));
+    Board board = Board::create_stripboard(final_cols, final_rows);
     for (const auto& cut : cuts) {
         board.add_track_cut(cut);
     }
@@ -382,11 +385,77 @@ bool build_stripboard_variant(
     return true;
 }
 
-// Builds a validated Breadboard layout (power rails for GND/VCC + SA-optimized 5-pin columns).
+// Returns canonical physical DIP-8 pin offset (dc in 0..3, row in {6,7}) for a DIP-8 IC
+// straddling the breadboard center trench:
+//   Bottom row 7 (below trench): Pin 1 (dc=0), Pin 2 (dc=1), Pin 3 (dc=2), Pin 4 (dc=3)
+//   Top    row 6 (above trench): Pin 8 (dc=0), Pin 7 (dc=1), Pin 6 (dc=2), Pin 5 (dc=3)
+GridPos dip8_pin_offset(
+    const std::string& comp_id,
+    const std::string& value_label,
+    const std::string& pin_name,
+    std::size_t pin_idx) {
+    // Explicit DIP-8 numbered pins ("1".."8")
+    if (pin_name == "1") return {0, 7};
+    if (pin_name == "2") return {1, 7};
+    if (pin_name == "3") return {2, 7};
+    if (pin_name == "4") return {3, 7};
+    if (pin_name == "5") return {3, 6};
+    if (pin_name == "6") return {2, 6};
+    if (pin_name == "7") return {1, 6};
+    if (pin_name == "8") return {0, 6};
+
+    std::string model = value_label;
+    for (char& ch : model) {
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    const bool is_lm386 = (model.find("386") != std::string::npos);
+    const bool is_single = (model.find("741") != std::string::npos ||
+                            model.find("308") != std::string::npos ||
+                            model.find("071") != std::string::npos);
+    const bool is_ch_b = (!comp_id.empty() && (comp_id.back() == 'B' || comp_id.back() == 'b'));
+
+    if (is_lm386) {
+        if (pin_name == "in_neg") return {1, 7}; // Pin 2
+        if (pin_name == "in_pos") return {2, 7}; // Pin 3
+        if (pin_name == "out")    return {3, 6}; // Pin 5
+    } else if (is_single) {
+        if (pin_name == "in_neg") return {1, 7}; // Pin 2
+        if (pin_name == "in_pos") return {2, 7}; // Pin 3
+        if (pin_name == "out")    return {2, 6}; // Pin 6
+    } else if (is_ch_b) {
+        // Dual OpAmp Channel B (TL072 / JRC4558 / NE5532): Pins 5 (+), 6 (-), 7 (out)
+        if (pin_name == "in_pos") return {3, 6}; // Pin 5
+        if (pin_name == "in_neg") return {2, 6}; // Pin 6
+        if (pin_name == "out")    return {1, 6}; // Pin 7
+    } else {
+        // Dual OpAmp Channel A (TL072 / JRC4558 / NE5532): Pins 1 (out), 2 (-), 3 (+)
+        if (pin_name == "out")    return {0, 7}; // Pin 1
+        if (pin_name == "in_neg") return {1, 7}; // Pin 2
+        if (pin_name == "in_pos") return {2, 7}; // Pin 3
+    }
+
+    // Fallback: sequential DIP-8 layout (1-4 bottom, 5-8 top)
+    if (pin_idx < 4) return {static_cast<int>(pin_idx), 7};
+    return {std::max(0, 7 - static_cast<int>(pin_idx)), 6};
+}
+
+bool is_rigid_ic(const LayoutComponentSpec& spec) {
+    return spec.type == "OpAmp" || spec.type == "IC";
+}
+
+bool is_rigid_3pin(const LayoutComponentSpec& spec) {
+    return spec.type == "Pot" || spec.type == "BJT" || spec.type == "Bjt" ||
+           spec.type == "JFET" || spec.type == "Jfet";
+}
+
+// Builds a realistic, validated Breadboard layout:
+//  - DIP-8 ICs straddle the center trench (pins 1-4 on row 7, pins 8-5 on row 6).
+//  - 3-pin Pots, BJTs, and JFETs occupy 3 consecutive columns (1-2-3 in a straight row).
+//  - 2-pin passives (R, C, Diode) bridge directly across nearby 5-hole strips and power rails.
 bool build_breadboard_variant(
     const LayoutNetlist& netlist,
-    int sa_iterations,
-    std::uint32_t seed,
+    int /*sa_iterations*/,
+    std::uint32_t /*seed*/,
     int col_stride,
     const std::string& label,
     LayoutCandidate& out_candidate) {
@@ -395,217 +464,444 @@ bool build_breadboard_variant(
         return false;
     }
 
-    // Count how many physical holes each net needs (pins + external terminals).
-    std::unordered_map<std::string, int> net_pin_demand;
-    for (const auto& ext : netlist.external_nets) {
-        net_pin_demand[ext] += 1;
+    auto canonical_net = [](const std::string& n) -> std::string {
+        if (is_ground_net(n)) return "0";
+        if (is_vcc_net(n)) return "vcc";
+        return n;
+    };
+
+    // Order components left-to-right from "in" so the breadboard reads naturally.
+    std::vector<std::size_t> comp_order;
+    comp_order.reserve(netlist.components.size());
+    std::vector<bool> added(netlist.components.size(), false);
+    std::unordered_set<std::string> seen_nets{"in"};
+    while (comp_order.size() < netlist.components.size()) {
+        std::size_t best_i = netlist.components.size();
+        int best_sc = -1;
+        for (std::size_t i = 0; i < netlist.components.size(); ++i) {
+            if (added[i]) continue;
+            int sc = 0;
+            for (const auto& p : netlist.components[i].pins) {
+                if (seen_nets.contains(p.net_name)) {
+                    sc += is_ground_net(p.net_name) ? 1 : 4;
+                }
+            }
+            if (sc > best_sc) {
+                best_sc = sc;
+                best_i = i;
+            }
+        }
+        if (best_i >= netlist.components.size()) break;
+        added[best_i] = true;
+        comp_order.push_back(best_i);
+        for (const auto& p : netlist.components[best_i].pins) {
+            seen_nets.insert(p.net_name);
+        }
     }
+
+    // Estimate generous breadboard width (real breadboards have 30-63 columns).
+    int est_cols = 14;
     for (const auto& c : netlist.components) {
-        for (const auto& p : c.pins) {
-            net_pin_demand[p.net_name] += 1;
-        }
+        if (is_rigid_ic(c)) est_cols += 4 + std::max(2, col_stride);
+        else if (is_rigid_3pin(c)) est_cols += 3 + std::max(2, col_stride);
+        else est_cols += 1 + std::max(1, col_stride);
     }
+    const int total_cols = std::max(30, est_cols + 32);
+    Board board = Board::create_breadboard(total_cols);
 
-    std::vector<std::string> signal_nets;
+    // Track per-strip ownership: strip_owner[half][col], half=0 (top rows 2..6), half=1 (bottom rows 7..11)
+    std::vector<std::string> strip_owner[2];
+    strip_owner[0].assign(static_cast<std::size_t>(total_cols), "");
+    strip_owner[1].assign(static_cast<std::size_t>(total_cols), "");
+
+    // Track occupied holes [row][col]
+    std::vector<std::vector<bool>> hole_used(
+        Board::kBreadboardRows, std::vector<bool>(static_cast<std::size_t>(total_cols), false));
+
+    // Bridge top and bottom GND/VCC rails at column 0 so bottom components reach GND/VCC directly!
+    bool has_vcc = false;
     for (const auto& n : all_nets) {
-        if (!is_ground_net(n) && !is_vcc_net(n)) {
-            signal_nets.push_back(n);
-        }
+        if (is_vcc_net(n)) has_vcc = true;
+    }
+    board.add_jumper({0, 1}, {0, 13});
+    hole_used[1][0] = true;
+    hole_used[13][0] = true;
+    if (has_vcc) {
+        board.add_jumper({0, 0}, {0, 12});
+        hole_used[0][0] = true;
+        hole_used[12][0] = true;
     }
 
-    // How many 5-pin strips does each signal net need? (Each extra strip needs 1 jumper hole on both ends!)
-    struct NetSlotPlan {
-        std::string net;
-        int strips_needed = 1; // 1 strip = 5 holes; 2 strips bridged = 8 usable holes; 3 strips = 11 holes
+    // Track primary strip (col, half) per signal net so secondary strips can jumper back cleanly.
+    struct StripRef {
+        int col = -1;
+        int half = 0; // 0 = top (2..6), 1 = bottom (7..11)
     };
-    std::vector<NetSlotPlan> plans;
-    int total_signal_strips = 0;
-    for (const auto& n : signal_nets) {
-        const int demand = net_pin_demand[n];
-        int strips = 1;
-        while (strips * 5 - (strips - 1) * 2 < demand) {
-            ++strips;
-        }
-        plans.push_back({n, strips});
-        total_signal_strips += strips;
-    }
+    std::unordered_map<std::string, std::vector<StripRef>> net_strips;
 
-    // Use SA to optimize the ordering of signal_nets across columns (alternating top/bottom strips
-    // when col_stride == 1 for ultra-compact boards, or top-first when col_stride >= 2).
-    std::mt19937 rng(seed);
-    std::vector<std::size_t> order(plans.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::shuffle(order.begin(), order.end(), rng);
-
-    auto net_col_map = [&](const std::vector<std::size_t>& ord) {
-        std::unordered_map<std::string, int> m;
-        int col = 3;
-        for (std::size_t idx : ord) {
-            m[plans[idx].net] = col;
-            col += std::max(1, col_stride) + (plans[idx].strips_needed > 2 ? (plans[idx].strips_needed - 1) : 0);
-        }
-        return m;
-    };
-
-    auto eval_order = [&](const std::vector<std::size_t>& ord) {
-        const auto cols = net_col_map(ord);
-        double cost = 0.0;
-        for (const auto& c : netlist.components) {
-            int c_min = std::numeric_limits<int>::max();
-            int c_max = std::numeric_limits<int>::min();
-            for (const auto& p : c.pins) {
-                auto it = cols.find(p.net_name);
-                if (it != cols.end()) {
-                    c_min = std::min(c_min, it->second);
-                    c_max = std::max(c_max, it->second);
+    auto find_free_hole_in_strip = [&](int col, int half, bool prefer_inner, GridPos& out_p) -> bool {
+        if (col < 1 || col >= total_cols - 1) return false;
+        const int r0 = (half == 0) ? 2 : 7;
+        const int r1 = (half == 0) ? 6 : 11;
+        if (prefer_inner) {
+            for (int r = (half == 0 ? r1 : r0); (half == 0 ? r >= r0 : r <= r1); r += (half == 0 ? -1 : 1)) {
+                if (!hole_used[static_cast<std::size_t>(r)][static_cast<std::size_t>(col)]) {
+                    out_p = {col, r};
+                    return true;
                 }
             }
-            if (c_min <= c_max) {
-                const int span = c_max - c_min;
-                cost += static_cast<double>(span) + 0.25 * static_cast<double>(span * span);
-            }
-        }
-        return cost;
-    };
-
-    double cur_cost = eval_order(order);
-    std::vector<std::size_t> best_order = order;
-    double best_cost = cur_cost;
-
-    if (plans.size() >= 2) {
-        std::uniform_int_distribution<std::size_t> dist(0, plans.size() - 1);
-        std::uniform_real_distribution<double> u01(0.0, 1.0);
-        for (int iter = 0; iter < sa_iterations; ++iter) {
-            const double t = 8.0 * std::pow(0.01, static_cast<double>(iter) / std::max(1, sa_iterations));
-            const std::size_t a = dist(rng);
-            const std::size_t b = dist(rng);
-            if (a == b) continue;
-            std::swap(order[a], order[b]);
-            const double next_cost = eval_order(order);
-            const double delta = next_cost - cur_cost;
-            if (delta <= 0.0 || u01(rng) < std::exp(-delta / std::max(1.0e-6, t))) {
-                cur_cost = next_cost;
-                if (cur_cost < best_cost) {
-                    best_cost = cur_cost;
-                    best_order = order;
-                }
-            } else {
-                std::swap(order[a], order[b]);
-            }
-        }
-    }
-
-    // Allocate exact physical holes per net!
-    const int min_cols = std::max(24, total_signal_strips * (col_stride + 1) + 8);
-    Board board = Board::create_breadboard(min_cols);
-
-    std::unordered_map<std::string, std::vector<GridPos>> net_free_holes;
-
-    // Power rails: GND on row 1 (top -) & VCC on row 0 (top +)
-    for (int c = 1; c < min_cols - 1; ++c) {
-        net_free_holes["0"].push_back({c, 1});
-        net_free_holes["vcc"].push_back({c, 0});
-    }
-
-    int next_col = 3;
-    for (std::size_t idx : best_order) {
-        const auto& plan = plans[idx];
-        std::vector<GridPos> holes;
-
-        if (plan.strips_needed == 1) {
-            // Single 5-pin top strip (rows 2..6) at next_col
-            for (int r = 2; r <= 6; ++r) {
-                holes.push_back({next_col, r});
-            }
-            next_col += std::max(1, col_stride);
         } else {
-            // Bridge top strip (rows 2..6) across center trench to bottom strip (rows 7..11) at next_col,
-            // and if > 2 strips needed, chain to adjacent columns.
-            int prev_bridge_col = next_col;
-            bool prev_is_top = true;
-            for (int s = 0; s < plan.strips_needed; ++s) {
-                const bool is_top = (s % 2 == 0);
-                const int col = next_col + (s / 2);
-                if (s == 0) {
-                    // Reserve row 6 for bridge jumper
-                    for (int r = 2; r <= 5; ++r) holes.push_back({col, r});
-                } else if (is_top) {
-                    // Jumper from previous bottom strip (row 7) to this top strip (row 6)
-                    board.add_jumper({prev_bridge_col, 8}, {col, 6});
-                    const int r_end = (s + 1 < plan.strips_needed) ? 4 : 5;
-                    for (int r = 2; r <= r_end; ++r) holes.push_back({col, r});
-                } else {
-                    // Jumper from previous top strip (row 6 or 5) to this bottom strip (row 7)
-                    const int from_r = (s == 1) ? 6 : 5;
-                    board.add_jumper({prev_bridge_col, from_r}, {col, 7});
-                    const int r_start = (s + 1 < plan.strips_needed) ? 9 : 8;
-                    for (int r = r_start; r <= 11; ++r) holes.push_back({col, r});
+            for (int r = (half == 0 ? r0 : r1); (half == 0 ? r <= r1 : r >= r0); r += (half == 0 ? 1 : -1)) {
+                if (!hole_used[static_cast<std::size_t>(r)][static_cast<std::size_t>(col)]) {
+                    out_p = {col, r};
+                    return true;
                 }
-                prev_bridge_col = col;
-                prev_is_top = is_top;
-                (void)prev_is_top;
             }
-            next_col += (plan.strips_needed + 1) / 2 + std::max(1, col_stride);
         }
-        net_free_holes[plan.net] = std::move(holes);
-    }
+        return false;
+    };
 
-    auto take_hole = [&](const std::string& net, int preferred_col, GridPos& out_pos) -> bool {
-        std::string key = net;
-        if (is_ground_net(net)) key = "0";
-        else if (is_vcc_net(net)) key = "vcc";
+    auto claim_hole = [&](GridPos p) {
+        hole_used[static_cast<std::size_t>(p.row)][static_cast<std::size_t>(p.col)] = true;
+    };
 
-        auto it = net_free_holes.find(key);
-        if (it == net_free_holes.end() || it->second.empty()) {
-            return false;
-        }
-        auto& pool = it->second;
-        // For power rails, pick the free rail hole closest horizontally to preferred_col!
-        std::size_t best_i = 0;
-        if (preferred_col >= 0 && (key == "0" || key == "vcc")) {
+    auto find_free_rail_hole = [&](const std::string& rail_net, int preferred_col, int preferred_half, GridPos& out_p) -> bool {
+        const int primary_r = (rail_net == "0") ? (preferred_half == 0 ? 1 : 13) : (preferred_half == 0 ? 0 : 12);
+        const int fallback_r = (rail_net == "0") ? (preferred_half == 0 ? 13 : 1) : (preferred_half == 0 ? 12 : 0);
+        for (int r : {primary_r, fallback_r}) {
+            int best_c = -1;
             int best_d = std::numeric_limits<int>::max();
-            for (std::size_t i = 0; i < pool.size(); ++i) {
-                const int d = std::abs(pool[i].col - preferred_col);
-                if (d < best_d) {
-                    best_d = d;
-                    best_i = i;
+            for (int c = 1; c < total_cols - 1; ++c) {
+                if (!hole_used[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)]) {
+                    const int d = std::abs(c - std::max(1, preferred_col));
+                    if (d < best_d) {
+                        best_d = d;
+                        best_c = c;
+                    }
                 }
             }
+            if (best_c >= 0) {
+                out_p = {best_c, r};
+                return true;
+            }
         }
-        out_pos = pool[best_i];
-        pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(best_i));
+        return false;
+    };
+
+    // Connects a newly claimed strip (col, half) to an existing strip of `cnet` (or power rail).
+    auto attach_strip_to_net = [&](int col, int half, const std::string& cnet) -> bool {
+        strip_owner[half][static_cast<std::size_t>(col)] = cnet;
+        if (cnet == "0" || cnet == "vcc") {
+            GridPos strip_h{}, rail_h{};
+            if (!find_free_hole_in_strip(col, half, false, strip_h)) return false;
+            if (!find_free_rail_hole(cnet, col, half, rail_h)) return false;
+            claim_hole(strip_h);
+            claim_hole(rail_h);
+            board.add_jumper(strip_h, rail_h);
+            return true;
+        }
+        auto& list = net_strips[cnet];
+        if (!list.empty()) {
+            // Find closest existing strip for `cnet` that still has a free hole
+            int best_idx = -1;
+            int best_d = std::numeric_limits<int>::max();
+            GridPos target_h{};
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                GridPos cand_h{};
+                if (find_free_hole_in_strip(list[i].col, list[i].half, true, cand_h)) {
+                    const int d = std::abs(list[i].col - col) + (list[i].half == half ? 0 : 2);
+                    if (d < best_d) {
+                        best_d = d;
+                        best_idx = static_cast<int>(i);
+                        target_h = cand_h;
+                    }
+                }
+            }
+            GridPos src_h{};
+            if (best_idx < 0 || !find_free_hole_in_strip(col, half, true, src_h)) {
+                return false;
+            }
+            claim_hole(src_h);
+            claim_hole(target_h);
+            board.add_jumper(src_h, target_h);
+        }
+        list.push_back({col, half});
         return true;
     };
 
-    // Place external terminals first
-    for (const auto& ext : netlist.external_nets) {
-        GridPos p{};
-        if (!take_hole(ext, 2, p)) return false;
-        board.add_terminal({ext, p});
+    // Allocates a free strip near `preferred_col` for a signal net.
+    auto alloc_strip_for_net = [&](const std::string& cnet, int preferred_col, int preferred_half) -> bool {
+        int best_c = -1;
+        int best_h = preferred_half;
+        int best_d = std::numeric_limits<int>::max();
+        for (int h : {preferred_half, 1 - preferred_half}) {
+            for (int c = 2; c < total_cols - 2; ++c) {
+                if (strip_owner[h][static_cast<std::size_t>(c)].empty()) {
+                    const int d = std::abs(c - std::max(2, preferred_col)) + (h == preferred_half ? 0 : 6);
+                    if (d < best_d) {
+                        best_d = d;
+                        best_c = c;
+                        best_h = h;
+                    }
+                }
+            }
+            if (best_c >= 0 && best_h == preferred_half) break;
+        }
+        if (best_c < 0) return false;
+        return attach_strip_to_net(best_c, best_h, cnet);
+    };
+
+    auto count_free_holes_in_strip = [&](int col, int half) -> int {
+        if (col < 1 || col >= total_cols - 1) return 0;
+        const int r0 = (half == 0) ? 2 : 7;
+        const int r1 = (half == 0) ? 6 : 11;
+        int cnt = 0;
+        for (int r = r0; r <= r1; ++r) {
+            if (!hole_used[static_cast<std::size_t>(r)][static_cast<std::size_t>(col)]) {
+                ++cnt;
+            }
+        }
+        return cnt;
+    };
+
+    // Takes a free hole on `cnet` closest horizontally to `preferred_col` (always reserving 1 hole
+    // per strip so a new strip can always be bridged cleanly if demand grows!).
+    auto take_hole_for_net = [&](const std::string& raw_net, int preferred_col, int preferred_half, GridPos& out_p) -> bool {
+        const std::string cnet = canonical_net(raw_net);
+        if (cnet == "0" || cnet == "vcc") {
+            if (!find_free_rail_hole(cnet, preferred_col, preferred_half, out_p)) return false;
+            claim_hole(out_p);
+            return true;
+        }
+        auto try_existing = [&](int min_free_required) -> bool {
+            auto it = net_strips.find(cnet);
+            if (it == net_strips.end()) return false;
+            int best_d = std::numeric_limits<int>::max();
+            bool found = false;
+            for (const auto& sr : it->second) {
+                if (count_free_holes_in_strip(sr.col, sr.half) < min_free_required) continue;
+                GridPos cand{};
+                if (find_free_hole_in_strip(sr.col, sr.half, false, cand)) {
+                    const int d = (preferred_col >= 0 ? std::abs(sr.col - preferred_col) : sr.col) +
+                                  (sr.half == preferred_half ? 0 : 4);
+                    if (d < best_d) {
+                        best_d = d;
+                        out_p = cand;
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        };
+
+        if (try_existing(2)) {
+            claim_hole(out_p);
+            return true;
+        }
+        if (alloc_strip_for_net(cnet, preferred_col >= 0 ? preferred_col : 3, preferred_half)) {
+            if (try_existing(2)) {
+                claim_hole(out_p);
+                return true;
+            }
+        }
+        if (try_existing(1)) {
+            claim_hole(out_p);
+            return true;
+        }
+        return false;
+    };
+
+    // 1. Place all rigid multi-pin parts FIRST with exact real breadboard footprints:
+    //    - DIP-8 ICs: 4 consecutive columns straddling trench (row 7 = pins 1..4, row 6 = pins 8..5)
+    //    - Pots: 3 consecutive columns on bottom row 9 (pins 1=ccw, 2=wiper, 3=cw)
+    //    - BJTs & JFETs: 3 consecutive columns on top row 4 (pins 1, 2, 3)
+    std::vector<bool> comp_placed(netlist.components.size(), false);
+    int cur_rigid_col = 4;
+    const int rigid_gap = std::max(2, col_stride + 1);
+
+    for (std::size_t idx : comp_order) {
+        const auto& spec = netlist.components[idx];
+        if (!is_rigid_ic(spec) && !is_rigid_3pin(spec)) continue;
+
+        if (is_rigid_ic(spec)) {
+            // Find 4 consecutive columns where BOTH top and bottom strips are completely free
+            int base_c = -1;
+            for (int c = cur_rigid_col; c + 3 < total_cols - 2; ++c) {
+                bool ok = true;
+                for (int k = 0; k < 4; ++k) {
+                    if (!strip_owner[0][static_cast<std::size_t>(c + k)].empty() ||
+                        !strip_owner[1][static_cast<std::size_t>(c + k)].empty()) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    base_c = c;
+                    break;
+                }
+            }
+            if (base_c < 0) return false;
+
+            PlacedComponent placed{.id = spec.id, .type = spec.type, .value_label = spec.value_label, .pins = {}};
+            for (std::size_t pi = 0; pi < spec.pins.size(); ++pi) {
+                const GridPos off = dip8_pin_offset(spec.id, spec.value_label, spec.pins[pi].pin_name, pi);
+                const GridPos pos{base_c + off.col, off.row};
+                const int half = (pos.row <= 6) ? 0 : 1;
+                const std::string cnet = canonical_net(spec.pins[pi].net_name);
+                claim_hole(pos);
+                if (strip_owner[half][static_cast<std::size_t>(pos.col)].empty()) {
+                    if (!attach_strip_to_net(pos.col, half, cnet)) return false;
+                }
+                placed.pins.push_back({spec.pins[pi].pin_name, spec.pins[pi].net_name, pos});
+            }
+            // Reserve remaining unused DIP-8 body columns so nothing shorts across the chip
+            for (int k = 0; k < 4; ++k) {
+                if (strip_owner[0][static_cast<std::size_t>(base_c + k)].empty()) {
+                    strip_owner[0][static_cast<std::size_t>(base_c + k)] = "__IC_NC__";
+                }
+                if (strip_owner[1][static_cast<std::size_t>(base_c + k)].empty()) {
+                    strip_owner[1][static_cast<std::size_t>(base_c + k)] = "__IC_NC__";
+                }
+            }
+            board.add_component(std::move(placed));
+            comp_placed[idx] = true;
+            cur_rigid_col = base_c + 4 + rigid_gap;
+        } else if (is_rigid_3pin(spec)) {
+            const bool is_pot = (spec.type == "Pot");
+            const int half = is_pot ? 1 : 0; // Pots cleanly on bottom half (row 9), BJTs/JFETs on top half (row 4)
+            const int pin_row = is_pot ? 9 : 4;
+
+            int base_c = -1;
+            for (int c = cur_rigid_col; c + 2 < total_cols - 2; ++c) {
+                bool ok = true;
+                for (int k = 0; k < 3; ++k) {
+                    if (!strip_owner[half][static_cast<std::size_t>(c + k)].empty()) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    base_c = c;
+                    break;
+                }
+            }
+            if (base_c < 0) {
+                // Retry scanning from column 3 in case earlier columns are free on this half
+                for (int c = 3; c + 2 < total_cols - 2; ++c) {
+                    bool ok = true;
+                    for (int k = 0; k < 3; ++k) {
+                        if (!strip_owner[half][static_cast<std::size_t>(c + k)].empty()) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok) {
+                        base_c = c;
+                        break;
+                    }
+                }
+            }
+            if (base_c < 0) return false;
+
+            // Canonical pin order 1-2-3:
+            //   Pot:  1=ccw (col+0), 2=wiper (col+1), 3=cw (col+2)
+            //   BJT:  1=e   (col+0), 2=b     (col+1), 3=c  (col+2)
+            //   JFET: 1=d   (col+0), 2=s     (col+1), 3=g  (col+2)
+            auto pin_col_slot = [&](const std::string& pname, std::size_t pi) -> int {
+                if (is_pot) {
+                    if (pname == "ccw" || pname == "1") return 0;
+                    if (pname == "wiper" || pname == "2") return 1;
+                    if (pname == "cw" || pname == "3") return 2;
+                } else if (spec.type == "BJT" || spec.type == "Bjt") {
+                    if (pname == "e") return 0;
+                    if (pname == "b") return 1;
+                    if (pname == "c") return 2;
+                } else {
+                    if (pname == "d") return 0;
+                    if (pname == "s") return 1;
+                    if (pname == "g") return 2;
+                }
+                return static_cast<int>(pi % 3);
+            };
+
+            PlacedComponent placed{.id = spec.id, .type = spec.type, .value_label = spec.value_label, .pins = {}};
+            for (std::size_t pi = 0; pi < spec.pins.size(); ++pi) {
+                const int slot_k = pin_col_slot(spec.pins[pi].pin_name, pi);
+                const GridPos pos{base_c + slot_k, pin_row};
+                const std::string cnet = canonical_net(spec.pins[pi].net_name);
+                claim_hole(pos);
+                if (!attach_strip_to_net(pos.col, half, cnet)) return false;
+                placed.pins.push_back({spec.pins[pi].pin_name, spec.pins[pi].net_name, pos});
+            }
+            board.add_component(std::move(placed));
+            comp_placed[idx] = true;
+            cur_rigid_col = std::max(cur_rigid_col, base_c + 3 + rigid_gap);
+        }
     }
 
-    // Place every component's pins (signal pins first so rail pins pick the closest column!)
-    for (const auto& spec : netlist.components) {
+    // 2. Place remaining 2-pin components (R, C, Diode) in topological left-to-right order
+    int passive_hint_col = 3;
+    for (std::size_t idx : comp_order) {
+        if (comp_placed[idx]) continue;
+        const auto& spec = netlist.components[idx];
         PlacedComponent placed{.id = spec.id, .type = spec.type, .value_label = spec.value_label, .pins = {}};
         placed.pins.resize(spec.pins.size());
 
-        int anchor_col = -1;
+        // Place signal pins first so power-rail pins land right above/below the signal pin!
+        int anchor_col = passive_hint_col;
+        int anchor_half = 0;
         for (std::size_t i = 0; i < spec.pins.size(); ++i) {
-            if (!is_ground_net(spec.pins[i].net_name) && !is_vcc_net(spec.pins[i].net_name)) {
+            const std::string cnet = canonical_net(spec.pins[i].net_name);
+            if (cnet != "0" && cnet != "vcc") {
                 GridPos p{};
-                if (!take_hole(spec.pins[i].net_name, -1, p)) return false;
+                if (!take_hole_for_net(spec.pins[i].net_name, anchor_col, anchor_half, p)) return false;
                 placed.pins[i] = {spec.pins[i].pin_name, spec.pins[i].net_name, p};
                 anchor_col = p.col;
+                anchor_half = (p.row <= 6) ? 0 : 1;
             }
         }
         for (std::size_t i = 0; i < spec.pins.size(); ++i) {
-            if (is_ground_net(spec.pins[i].net_name) || is_vcc_net(spec.pins[i].net_name)) {
+            const std::string cnet = canonical_net(spec.pins[i].net_name);
+            if (cnet == "0" || cnet == "vcc") {
                 GridPos p{};
-                if (!take_hole(spec.pins[i].net_name, anchor_col, p)) return false;
+                if (!take_hole_for_net(spec.pins[i].net_name, anchor_col, anchor_half, p)) return false;
                 placed.pins[i] = {spec.pins[i].pin_name, spec.pins[i].net_name, p};
             }
         }
         board.add_component(std::move(placed));
+        comp_placed[idx] = true;
+        passive_hint_col = std::min(total_cols - 4, anchor_col + std::max(1, col_stride));
+    }
+
+    // 3. Place external terminals ("in" on left, "out" on right, "0"/"vcc" on top rails)
+    for (const auto& ext : netlist.external_nets) {
+        const std::string cnet = canonical_net(ext);
+        int pref_col = 2;
+        if (ext == "out") pref_col = total_cols - 3;
+        else if (cnet == "0" || cnet == "vcc") pref_col = 1;
+        GridPos p{};
+        if (!take_hole_for_net(ext, pref_col, 0, p)) return false;
+        board.add_terminal({ext, p});
+    }
+
+    // Trim unused trailing columns for a clean, tight breadboard frame!
+    int max_used_col = 20;
+    for (const auto& c : board.components()) {
+        for (const auto& p : c.pins) max_used_col = std::max(max_used_col, p.pos.col);
+    }
+    for (const auto& j : board.jumpers()) {
+        max_used_col = std::max({max_used_col, j.a.col, j.b.col});
+    }
+    for (const auto& t : board.terminals()) {
+        max_used_col = std::max(max_used_col, t.pos.col);
+    }
+    const int trimmed_cols = std::min(total_cols, max_used_col + 3);
+    if (trimmed_cols < total_cols) {
+        Board trimmed = Board::create_breadboard(trimmed_cols);
+        for (const auto& j : board.jumpers()) trimmed.add_jumper(j.a, j.b);
+        for (const auto& t : board.terminals()) trimmed.add_terminal(t);
+        for (const auto& c : board.components()) trimmed.add_component(c);
+        board = std::move(trimmed);
     }
 
     ValidationResult val = validate_layout(board, netlist);
@@ -636,13 +932,33 @@ std::vector<LayoutCandidate> auto_route_netlist(
             const char* name;
             bool pack_cuts;
             int col_spacing;
+            int min_cols;
+            int min_rows;
             std::uint32_t seed_offset;
         };
-        const StripConfig configs[] = {
-            {"Compact (Track-Cut Packed)", true, 1, 0},
-            {"Standard (0 Cuts / 1 Strip per Net)", false, 1, 101},
-            {"Easy-Solder (Spaced + Packed)", true, 2, 202},
-        };
+
+        std::vector<StripConfig> configs;
+        switch (options.stripboard_style) {
+        case StripboardStyle::CompactPacked:
+            configs.push_back({"Compact (Track-Cut Packed)", true, 1, options.min_columns, options.min_rows, 0});
+            break;
+        case StripboardStyle::AllNetsNoCuts:
+            configs.push_back({"Multi-Row (All Nets, 0 Cuts)", false, 1, options.min_columns, std::max(10, options.min_rows), 101});
+            break;
+        case StripboardStyle::LongSpaced:
+            configs.push_back({"Long / Wide (Spaced x2)", false, 2, std::max(36, options.min_columns), std::max(10, options.min_rows), 202});
+            break;
+        case StripboardStyle::LargeBoard:
+            configs.push_back({"Large Board (16+ Rows x 44+ Cols)", false, 2, std::max(44, options.min_columns), std::max(16, options.min_rows), 303});
+            break;
+        case StripboardStyle::Auto:
+        default:
+            configs.push_back({"Compact (Track-Cut Packed)", true, 1, options.min_columns, options.min_rows, 0});
+            configs.push_back({"Multi-Row (0 Cuts / 1 Strip per Net)", false, 1, options.min_columns, options.min_rows, 101});
+            configs.push_back({"Long / Easy-Solder (Spaced x2)", false, 2, options.min_columns, options.min_rows, 202});
+            break;
+        }
+
         for (const auto& cfg : configs) {
             LayoutCandidate cand;
             if (build_stripboard_variant(
@@ -651,6 +967,8 @@ std::vector<LayoutCandidate> auto_route_netlist(
                     options.seed + cfg.seed_offset,
                     cfg.pack_cuts,
                     cfg.col_spacing,
+                    cfg.min_cols,
+                    cfg.min_rows,
                     cfg.name,
                     cand)) {
                 candidates.push_back(std::move(cand));
@@ -663,9 +981,8 @@ std::vector<LayoutCandidate> auto_route_netlist(
             std::uint32_t seed_offset;
         };
         const BbConfig configs[] = {
-            {"Compact Breadboard", 1, 0},
-            {"Balanced Breadboard", 2, 101},
-            {"Wide / Easy-Probe Breadboard", 3, 202},
+            {"Standard Breadboard (Real IC/Pot Pins)", 1, 0},
+            {"Spacious Breadboard (Easy Probe)", 2, 101},
         };
         for (const auto& cfg : configs) {
             LayoutCandidate cand;
@@ -681,9 +998,11 @@ std::vector<LayoutCandidate> auto_route_netlist(
         }
     }
 
-    std::sort(candidates.begin(), candidates.end(), [](const LayoutCandidate& a, const LayoutCandidate& b) {
-        return a.metrics.penalty_score < b.metrics.penalty_score;
-    });
+    if (options.stripboard_style == StripboardStyle::Auto) {
+        std::sort(candidates.begin(), candidates.end(), [](const LayoutCandidate& a, const LayoutCandidate& b) {
+            return a.metrics.penalty_score < b.metrics.penalty_score;
+        });
+    }
 
     if (static_cast<int>(candidates.size()) > target_count) {
         candidates.resize(static_cast<std::size_t>(target_count));

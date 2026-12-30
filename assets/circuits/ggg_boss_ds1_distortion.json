@@ -1,0 +1,43 @@
+{
+  "format_version": 1,
+  "name": "Boss DS-1 Distortion (GGG)",
+  "supply_voltage": 9.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "47nF", "pins": {"a": "in", "b": "n_b1"}},
+    {"id": "R2", "type": "R", "value": "470k", "pins": {"a": "n_c1", "b": "n_b1"}},
+    {"id": "R3", "type": "R", "value": "100k", "pins": {"a": "n_b1", "b": "0"}},
+    {"id": "R4", "type": "R", "value": "10k", "pins": {"a": "vcc", "b": "n_c1"}},
+    {"id": "R5", "type": "R", "value": "22", "pins": {"a": "n_e1", "b": "0"}},
+    {"id": "Q1", "type": "BJT", "model": "2N3904", "polarity": "NPN",
+     "pins": {"c": "n_c1", "b": "n_b1", "e": "n_e1"}},
+
+    {"id": "C2", "type": "C", "value": "68nF", "pins": {"a": "n_c1", "b": "n_op_in"}},
+    {"id": "R6", "type": "R", "value": "100k", "pins": {"a": "n_op_in", "b": "0"}},
+    {"id": "U1", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "n_op_in", "in_neg": "n_fb", "out": "n_op_out"}},
+    {"id": "VR1", "type": "Pot", "label": "Dist", "value": "100k", "taper": "log", "position": 0.72,
+     "pins": {"cw": "n_op_out", "wiper": "n_fb", "ccw": "n_dist_g"}},
+    {"id": "R7", "type": "R", "value": "4.7k", "pins": {"a": "n_dist_g", "b": "n_c3"}},
+    {"id": "C3", "type": "C", "value": "47nF", "pins": {"a": "n_c3", "b": "0"}},
+    {"id": "C4", "type": "C", "value": "100pF", "pins": {"a": "n_op_out", "b": "n_fb"}},
+
+    {"id": "C5", "type": "C", "value": "470nF", "pins": {"a": "n_op_out", "b": "n_r8"}},
+    {"id": "R8", "type": "R", "value": "2.2k", "pins": {"a": "n_r8", "b": "n_clip"}},
+    {"id": "D1", "type": "Diode", "model": "1N4148", "pins": {"anode": "n_clip", "cathode": "0"}},
+    {"id": "D2", "type": "Diode", "model": "1N4148", "pins": {"anode": "0", "cathode": "n_clip"}},
+    {"id": "C6", "type": "C", "value": "10nF", "pins": {"a": "n_clip", "b": "0"}},
+
+    {"id": "R9", "type": "R", "value": "6.8k", "pins": {"a": "n_clip", "b": "n_t_lo"}},
+    {"id": "C7", "type": "C", "value": "100nF", "pins": {"a": "n_t_lo", "b": "0"}},
+    {"id": "C8", "type": "C", "value": "22nF", "pins": {"a": "n_clip", "b": "n_t_hi"}},
+    {"id": "R10", "type": "R", "value": "2.2k", "pins": {"a": "n_t_hi", "b": "0"}},
+    {"id": "VR2", "type": "Pot", "label": "Tone", "value": "20k", "taper": "linear", "position": 0.45,
+     "pins": {"cw": "n_t_hi", "wiper": "n_t_out", "ccw": "n_t_lo"}},
+
+    {"id": "C9", "type": "C", "value": "100nF", "pins": {"a": "n_t_out", "b": "n_lvl"}},
+    {"id": "VR3", "type": "Pot", "label": "Level", "value": "100k", "taper": "log", "position": 0.65,
+     "pins": {"cw": "n_lvl", "wiper": "out", "ccw": "0"}}
+  ]
+}

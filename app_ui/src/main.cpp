@@ -28,6 +28,7 @@
 #include "ic_database.hpp"
 #include "image_importer.hpp"
 #include "resource.h"
+#include "schematic_view.hpp"
 #include "spectrum_view.hpp"
 #include "theme.hpp"
 #include "widgets.hpp"
@@ -322,16 +323,23 @@ void draw_tonegrid_logo_badge(ImDrawList* dl, ImVec2 origin, float size) {
 
 std::vector<std::filesystem::path> scan_builtin_circuit_presets(const std::filesystem::path& assets_dir) {
     std::vector<std::filesystem::path> presets;
-    const std::filesystem::path dir = assets_dir / L"circuits";
     std::error_code ec;
-    if (std::filesystem::exists(dir, ec) && std::filesystem::is_directory(dir, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".json") {
-                presets.push_back(entry.path());
+    auto scan_dir = [&](const std::filesystem::path& dir) {
+        if (std::filesystem::exists(dir, ec) && std::filesystem::is_directory(dir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const auto ext = entry.path().extension();
+                if (ext == ".json" || ext == ".psim") {
+                    presets.push_back(entry.path());
+                }
             }
         }
-        std::sort(presets.begin(), presets.end());
-    }
+    };
+    scan_dir(assets_dir / L"circuits");
+    scan_dir(assets_dir / L"circuits" / L"user");
+    std::sort(presets.begin(), presets.end(), [](const auto& a, const auto& b) {
+        return a.stem().wstring() < b.stem().wstring();
+    });
     return presets;
 }
 
@@ -495,15 +503,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     const std::filesystem::path resolved_assets_dir = resolve_assets_dir();
     const std::string resolved_assets_utf8 = wide_to_utf8(resolved_assets_dir.wstring());
-    const auto builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
+    auto builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
     int selected_preset_idx = -1;
     int selected_di_preset_idx = -1;
 
-    // UI Workspace & Cirkit Shell State
-    WorkspaceMode active_mode = WorkspaceMode::Breadboard;
+    // UI Workspace & Cirkit Shell State (start directly in Schematic Design view so circuits are visible immediately!)
+    WorkspaceMode active_mode = WorkspaceMode::Design;
     char search_parts_buf[128] = "";
     tonegrid::ui::PartCategory selected_category = tonegrid::ui::PartCategory::All;
     tonegrid::ui::CanvasViewport canvas_viewport{};
+    tonegrid::ui::SchematicViewport schematic_viewport{};
+    tonegrid::layout::StripboardStyle stripboard_style = tonegrid::layout::StripboardStyle::AllNetsNoCuts;
     std::string status_toast;
 
     // Active .psim Project + Board + Auto-Router candidates + BOM
@@ -609,6 +619,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             active_layout_netlist,
             tonegrid::layout::AutoRouteOptions{
                 .board_type = btype,
+                .stripboard_style = (btype == tonegrid::layout::BoardType::Stripboard)
+                                        ? stripboard_style
+                                        : tonegrid::layout::StripboardStyle::Auto,
                 .max_candidates = 3,
                 .sa_iterations = 1200,
                 .seed = 1337,
@@ -620,7 +633,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         } else {
             active_board = (btype == tonegrid::layout::BoardType::Breadboard)
                                ? tonegrid::layout::Board::create_breadboard(30)
-                               : tonegrid::layout::Board::create_stripboard(24, 12);
+                               : tonegrid::layout::Board::create_stripboard(36, 14);
             active_validation = tonegrid::layout::validate_layout(active_board, active_layout_netlist);
         }
         tonegrid::layout::sync_board_into_psim(active_project, active_board);
@@ -641,7 +654,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         strncpy_s(meta_name_buf, sizeof(meta_name_buf), active_project.meta.name.c_str(), _TRUNCATE);
         strncpy_s(meta_author_buf, sizeof(meta_author_buf), active_project.meta.author.c_str(), _TRUNCATE);
         canvas_viewport.selected_component_id.clear();
+        schematic_viewport.selected_component_id.clear();
         prop_synced_id.clear();
+        tonegrid::ui::auto_arrange_schematic(active_project, schematic_viewport);
 
         active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
         active_bom = tonegrid::ui::build_bom_from_netlist(active_layout_netlist);
@@ -650,7 +665,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             if (auto restored = tonegrid::layout::psim_to_board(active_project); restored.has_value()) {
                 active_board = std::move(*restored);
                 router_board_type = active_board.type();
-                if (active_mode != WorkspaceMode::Simulate) {
+                if (active_mode == WorkspaceMode::Breadboard || active_mode == WorkspaceMode::Stripboard) {
                     active_mode = (router_board_type == tonegrid::layout::BoardType::Breadboard)
                                       ? WorkspaceMode::Breadboard
                                       : WorkspaceMode::Stripboard;
@@ -677,7 +692,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return true;
     };
 
-    // Preload initial sample circuit into DSP engine
+    // Arrange initial schematic and preload initial sample circuit into DSP engine
+    tonegrid::ui::auto_arrange_schematic(active_project, schematic_viewport);
     trigger_live_dsp_rebuild();
 
     // Spectrum & AI Debugger state
@@ -1011,7 +1027,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
                 // Right-aligned studio controls + native-style window controls (-, [], x)
                 constexpr float kWinBtnsW = 132.0f; // 3 x 44px
-                constexpr float kStudioRightW = 602.0f;
+                constexpr float kStudioRightW = 668.0f;
                 const float cur_x = ImGui::GetCursorPosX();
                 const float target_x = tb_sz.x - kWinBtnsW - kStudioRightW - 8.0f;
                 if (target_x > cur_x + 12.0f) {
@@ -1122,6 +1138,83 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     ImGui::EndDisabled();
                     if (ImGui::MenuItem("Vision / LLM API Settings...")) {
                         open_ai_settings_modal = true;
+                    }
+                    ImGui::EndPopup();
+                }
+
+                ImGui::SameLine(0.0f, 4.0f);
+                if (ImGui::Button("Presets", ImVec2(62.0f, 28.0f))) {
+                    ImGui::OpenPopup("##PresetSharePopup");
+                }
+                record_topbar_item();
+                if (ImGui::BeginPopup("##PresetSharePopup")) {
+                    if (ImGui::MenuItem("Import Preset (.psim / .json) & Add to Library...")) {
+                        const std::wstring p = open_file_dialog(
+                            hwnd,
+                            L"ToneGrid Preset (*.psim;*.json)\0*.psim;*.json\0All Files (*.*)\0*.*\0",
+                            L"Import Preset into Library");
+                        if (!p.empty()) {
+                            std::ifstream ifs(std::filesystem::path(p), std::ios::in | std::ios::binary);
+                            if (ifs.is_open()) {
+                                std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                                const std::string fname = wide_to_utf8(std::filesystem::path(p).filename().wstring());
+                                if (load_project_json_text(content, fname, true)) {
+                                    // Persist copy into assets/circuits/user/ so it appears in all Preset pickers!
+                                    std::error_code ec;
+                                    const std::filesystem::path user_dir = resolved_assets_dir / L"circuits" / L"user";
+                                    std::filesystem::create_directories(user_dir, ec);
+                                    const std::filesystem::path dest = user_dir / std::filesystem::path(p).filename();
+                                    std::ofstream ofs(dest, std::ios::binary);
+                                    if (ofs.is_open()) {
+                                        ofs << content;
+                                        ofs.close();
+                                        builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
+                                        status_toast = "Imported & added to library: " + fname;
+                                    }
+                                }
+                            } else {
+                                status_toast = "Could not open preset file.";
+                            }
+                        }
+                    }
+                    if (ImGui::MenuItem("Export Shareable Preset (.psim)...")) {
+                        const std::wstring p = save_file_dialog(
+                            hwnd,
+                            L"ToneGrid Preset (*.psim)\0*.psim\0SPICE Circuit (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                            L"psim",
+                            L"Export Shareable Preset");
+                        if (!p.empty()) {
+                            tonegrid::layout::sync_board_into_psim(active_project, active_board);
+                            const std::filesystem::path out_path(p);
+                            const bool as_v1 = (out_path.extension() == ".json");
+                            const std::string payload = as_v1
+                                                            ? tonegrid::layout::psim_to_spice_json(active_project)
+                                                            : tonegrid::layout::serialize_psim_json(active_project);
+                            std::ofstream ofs(out_path, std::ios::binary);
+                            if (ofs.is_open()) {
+                                ofs << payload;
+                                status_toast = "Exported preset: " + wide_to_utf8(out_path.filename().wstring());
+                            } else {
+                                status_toast = "Failed to export preset.";
+                            }
+                        }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Copy Preset JSON to Clipboard")) {
+                        tonegrid::layout::sync_board_into_psim(active_project, active_board);
+                        const std::string payload = tonegrid::layout::serialize_psim_json(active_project);
+                        ImGui::SetClipboardText(payload.c_str());
+                        status_toast = "Copied shareable .psim JSON to clipboard!";
+                    }
+                    if (ImGui::MenuItem("Paste Preset JSON from Clipboard")) {
+                        const char* clip = ImGui::GetClipboardText();
+                        if (clip != nullptr && clip[0] != '\0') {
+                            if (load_project_json_text(std::string(clip), "Clipboard Preset", true)) {
+                                status_toast = "Loaded preset from clipboard!";
+                            }
+                        } else {
+                            status_toast = "Clipboard is empty.";
+                        }
                     }
                     ImGui::EndPopup();
                 }
@@ -1359,12 +1452,166 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 ImGui::SameLine(0.0f, 8.0f);
 
                 // -----------------------------------------------------------------
-                // CENTER INFINITE CANVAS (Zoom + Pan + Floating Toolbar)
+                // CENTER INFINITE CANVAS: Schematic Editor (Design) or Board (BB/Strip)
                 // -----------------------------------------------------------------
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.043f, 0.043f, 0.051f, 1.0f));
                 ImGui::BeginChild("##CenterCanvasHost", ImVec2(center_w, body_h), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
                 {
-                    // Compact Canvas top toolbar
+                    if (active_mode == WorkspaceMode::Design) {
+                        // SCHEMATIC DESIGN TOOLBAR ("как на бумажке")
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.078f, 0.078f, 0.094f, 1.0f));
+                        ImGui::BeginChild("##SchematicToolbar", ImVec2(0.0f, 40.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+                        {
+                            ImGui::SetCursorPosY(6.0f);
+                            if (!builtin_presets.empty()) {
+                                const std::string preset_preview =
+                                    (selected_preset_idx >= 0 &&
+                                     static_cast<std::size_t>(selected_preset_idx) < builtin_presets.size())
+                                        ? wide_to_utf8(builtin_presets[static_cast<std::size_t>(selected_preset_idx)].stem().wstring())
+                                        : "Load Preset Circuit...";
+                                ImGui::SetNextItemWidth(195.0f);
+                                if (ImGui::BeginCombo("##sch_presets", preset_preview.c_str())) {
+                                    for (std::size_t i = 0; i < builtin_presets.size(); ++i) {
+                                        const bool sel = (selected_preset_idx == static_cast<int>(i));
+                                        const std::string item_name = wide_to_utf8(builtin_presets[i].stem().wstring());
+                                        if (ImGui::Selectable(item_name.c_str(), sel)) {
+                                            selected_preset_idx = static_cast<int>(i);
+                                            std::ifstream ifs(builtin_presets[i], std::ios::in | std::ios::binary);
+                                            if (ifs.is_open()) {
+                                                std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                                                load_project_json_text(
+                                                    content,
+                                                    wide_to_utf8(builtin_presets[i].filename().wstring()),
+                                                    false);
+                                            }
+                                        }
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                ImGui::SameLine();
+                            }
+
+                            auto sch_tool_btn = [&](const char* lbl, tonegrid::ui::SchematicTool t) {
+                                const bool on = (schematic_viewport.tool == t);
+                                if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.388f, 0.400f, 0.945f, 1.0f));
+                                if (ImGui::Button(lbl)) {
+                                    schematic_viewport.tool = t;
+                                    schematic_viewport.has_wire_start = false;
+                                }
+                                if (on) ImGui::PopStyleColor();
+                            };
+                            sch_tool_btn("Select", tonegrid::ui::SchematicTool::Select);
+                            ImGui::SameLine(0.0f, 3.0f);
+                            sch_tool_btn("Wire", tonegrid::ui::SchematicTool::Wire);
+
+                            ImGui::SameLine(0.0f, 8.0f);
+                            if (ImGui::Button("Auto-Arrange")) {
+                                tonegrid::ui::auto_arrange_schematic(active_project, schematic_viewport);
+                            }
+                            ImGui::SameLine(0.0f, 4.0f);
+                            if (ImGui::Button("New Sheet")) {
+                                active_project = tonegrid::layout::PsimProject{};
+                                active_project.meta.name = "Custom Pedal";
+                                active_project.meta.author = "ToneGrid User";
+                                active_project.meta.supply_voltage = 9.0;
+                                strncpy_s(meta_name_buf, sizeof(meta_name_buf), active_project.meta.name.c_str(), _TRUNCATE);
+                                schematic_viewport.placements.clear();
+                                schematic_viewport.selected_component_id.clear();
+                                canvas_viewport.selected_component_id.clear();
+                                prop_synced_id.clear();
+                                selected_preset_idx = -1;
+                                active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
+                                active_bom.clear();
+                                status_toast = "New blank schematic sheet — drag parts from left!";
+                            }
+                            ImGui::SameLine(0.0f, 8.0f);
+                            ImGui::Checkbox("Paper", &schematic_viewport.paper_mode);
+                            ImGui::SameLine(0.0f, 6.0f);
+                            if (ImGui::Button("-##szout", ImVec2(24.0f, 0.0f))) {
+                                schematic_viewport.zoom = std::clamp(schematic_viewport.zoom / 1.15f, 0.35f, 2.6f);
+                            }
+                            ImGui::SameLine(0.0f, 2.0f);
+                            if (ImGui::Button("Fit##sfit", ImVec2(34.0f, 0.0f))) {
+                                schematic_viewport.needs_auto_fit = true;
+                            }
+                            ImGui::SameLine(0.0f, 2.0f);
+                            if (ImGui::Button("+##szin", ImVec2(24.0f, 0.0f))) {
+                                schematic_viewport.zoom = std::clamp(schematic_viewport.zoom * 1.15f, 0.35f, 2.6f);
+                            }
+                        }
+                        ImGui::EndChild();
+                        ImGui::PopStyleColor();
+
+                        const ImVec2 avail = ImGui::GetContentRegionAvail();
+                        const auto sch_edit = tonegrid::ui::draw_interactive_schematic_canvas(
+                            active_project, schematic_viewport, ImVec2(avail.x, avail.y - 24.0f));
+                        canvas_viewport.selected_component_id = schematic_viewport.selected_component_id;
+
+                        if (sch_edit.project_mutated) {
+                            if (sch_edit.dropped_catalog_index >= 0) {
+                                const auto& catalog = tonegrid::ui::component_catalog();
+                                if (static_cast<std::size_t>(sch_edit.dropped_catalog_index) < catalog.size()) {
+                                    const auto& part = catalog[static_cast<std::size_t>(sch_edit.dropped_catalog_index)];
+                                    if (std::string_view(part.type) != "Terminal") {
+                                        int seq = 1;
+                                        std::string new_id;
+                                        while (true) {
+                                            new_id = std::string(part.id_prefix) + std::to_string(seq++);
+                                            bool exists = false;
+                                            for (const auto& ec : active_project.components) {
+                                                if (ec.id == new_id) { exists = true; break; }
+                                            }
+                                            if (!exists) break;
+                                        }
+                                        tonegrid::layout::PsimComponent new_pc;
+                                        new_pc.id = new_id;
+                                        new_pc.type = part.type;
+                                        new_pc.label = new_id;
+                                        new_pc.value = part.default_value;
+                                        new_pc.model = (std::string_view(part.type) == "Diode" ||
+                                                        std::string_view(part.type) == "OpAmp" ||
+                                                        std::string_view(part.type) == "BJT" ||
+                                                        std::string_view(part.type) == "JFET")
+                                                           ? part.default_value
+                                                           : "";
+                                        new_pc.footprint = part.footprint;
+                                        if (std::string_view(part.type) == "Diode") {
+                                            new_pc.pins = {{"anode", ""}, {"cathode", ""}};
+                                        } else if (std::string_view(part.type) == "R" || std::string_view(part.type) == "C") {
+                                            new_pc.pins = {{"a", ""}, {"b", ""}};
+                                        } else if (std::string_view(part.type) == "Pot") {
+                                            new_pc.pins = {{"cw", ""}, {"wiper", ""}, {"ccw", ""}};
+                                        } else if (std::string_view(part.type) == "BJT") {
+                                            new_pc.pins = {{"c", ""}, {"b", ""}, {"e", ""}};
+                                        } else if (std::string_view(part.type) == "JFET") {
+                                            new_pc.pins = {{"d", ""}, {"g", ""}, {"s", ""}};
+                                        } else if (std::string_view(part.type) == "OpAmp" || std::string_view(part.type) == "IC") {
+                                            new_pc.pins = {{"in_pos", ""}, {"in_neg", ""}, {"out", ""}};
+                                        }
+                                        active_project.components.push_back(std::move(new_pc));
+                                        schematic_viewport.placements[new_id] = {sch_edit.dropped_gx, sch_edit.dropped_gy, 0};
+                                        schematic_viewport.selected_component_id = new_id;
+                                        canvas_viewport.selected_component_id = new_id;
+                                        status_toast = "Added " + new_id + " (" + part.display_name + ") to schematic";
+                                    } else {
+                                        status_toast = "Right-click any pin on schematic to connect IN / OUT / GND / VCC";
+                                    }
+                                }
+                            }
+                            if (!sch_edit.status_message.empty()) {
+                                status_toast = sch_edit.status_message;
+                            }
+                            tonegrid::layout::rebuild_psim_nets(active_project);
+                            regenerate_board(router_board_type);
+                            trigger_live_dsp_rebuild();
+                        }
+
+                        ImGui::TextDisabled(
+                            "Drag parts onto sheet | Wire: click 2 pins | Right-click pin: GND/VCC/IN/OUT | R: Rotate | Del: Delete%s%s",
+                            status_toast.empty() ? "" : " | ",
+                            status_toast.c_str());
+                    } else {
+                    // Compact Board top toolbar (Breadboard / Stripboard)
                     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.078f, 0.078f, 0.094f, 1.0f));
                     ImGui::BeginChild("##CanvasToolbar", ImVec2(0.0f, 40.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
                     {
@@ -1376,7 +1623,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                  static_cast<std::size_t>(selected_preset_idx) < builtin_presets.size())
                                     ? wide_to_utf8(builtin_presets[static_cast<std::size_t>(selected_preset_idx)].stem().wstring())
                                     : "Load Preset Circuit...";
-                            ImGui::SetNextItemWidth(190.0f);
+                            ImGui::SetNextItemWidth(175.0f);
                             if (ImGui::BeginCombo("##canvas_presets", preset_preview.c_str())) {
                                 for (std::size_t i = 0; i < builtin_presets.size(); ++i) {
                                     const bool sel = (selected_preset_idx == static_cast<int>(i));
@@ -1391,6 +1638,35 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                                 wide_to_utf8(builtin_presets[i].filename().wstring()),
                                                 false);
                                         }
+                                    }
+                                }
+                                ImGui::EndCombo();
+                            }
+                            ImGui::SameLine();
+                        }
+
+                        // Stripboard size / row layout variant selector
+                        if (active_board.type() == tonegrid::layout::BoardType::Stripboard) {
+                            static constexpr const char* kStripStyleNames[] = {
+                                "Multi-Row (All Nets)",
+                                "Long / Wide (x2)",
+                                "Large (16+ x 44+)",
+                                "Compact (5-Row Cut)",
+                            };
+                            int style_idx = 0;
+                            if (stripboard_style == tonegrid::layout::StripboardStyle::LongSpaced) style_idx = 1;
+                            else if (stripboard_style == tonegrid::layout::StripboardStyle::LargeBoard) style_idx = 2;
+                            else if (stripboard_style == tonegrid::layout::StripboardStyle::CompactPacked) style_idx = 3;
+
+                            ImGui::SetNextItemWidth(148.0f);
+                            if (ImGui::BeginCombo("##strip_style", kStripStyleNames[style_idx])) {
+                                for (int si = 0; si < 4; ++si) {
+                                    if (ImGui::Selectable(kStripStyleNames[si], style_idx == si)) {
+                                        if (si == 0) stripboard_style = tonegrid::layout::StripboardStyle::AllNetsNoCuts;
+                                        else if (si == 1) stripboard_style = tonegrid::layout::StripboardStyle::LongSpaced;
+                                        else if (si == 2) stripboard_style = tonegrid::layout::StripboardStyle::LargeBoard;
+                                        else stripboard_style = tonegrid::layout::StripboardStyle::CompactPacked;
+                                        regenerate_board(tonegrid::layout::BoardType::Stripboard);
                                     }
                                 }
                                 ImGui::EndCombo();
@@ -1418,30 +1694,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             canvas_viewport.tool = tonegrid::ui::CanvasTool::Select;
                         }
 
-                        ImGui::SameLine(0.0f, 8.0f);
-                        if (ImGui::Button("Auto-Route")) {
+                        ImGui::SameLine(0.0f, 6.0f);
+                        if (ImGui::Button("Route")) {
                             regenerate_board(router_board_type);
                         }
                         ImGui::SameLine(0.0f, 6.0f);
-                        ImGui::Checkbox("Labels", &canvas_viewport.show_labels);
+                        ImGui::Checkbox("IDs", &canvas_viewport.show_labels);
+                        ImGui::SameLine(0.0f, 4.0f);
+                        ImGui::Checkbox("Vals", &canvas_viewport.show_values);
                         ImGui::SameLine(0.0f, 6.0f);
-                        if (ImGui::Button("-##zout", ImVec2(24.0f, 0.0f))) {
+                        if (ImGui::Button("-##zout", ImVec2(22.0f, 0.0f))) {
                             canvas_viewport.zoom = std::clamp(canvas_viewport.zoom / 1.15f, 0.45f, 2.8f);
                         }
                         ImGui::SameLine(0.0f, 2.0f);
-                        if (ImGui::Button("Fit", ImVec2(34.0f, 0.0f))) {
+                        if (ImGui::Button("Fit", ImVec2(30.0f, 0.0f))) {
                             canvas_viewport.zoom = 1.0f;
                             canvas_viewport.pan = ImVec2(60.0f, 50.0f);
                         }
                         ImGui::SameLine(0.0f, 2.0f);
-                        if (ImGui::Button("+##zin", ImVec2(24.0f, 0.0f))) {
+                        if (ImGui::Button("+##zin", ImVec2(22.0f, 0.0f))) {
                             canvas_viewport.zoom = std::clamp(canvas_viewport.zoom * 1.15f, 0.45f, 2.8f);
                         }
-                        ImGui::SameLine(0.0f, 8.0f);
+                        ImGui::SameLine(0.0f, 6.0f);
                         if (active_validation.valid) {
-                            ImGui::TextColored(ImVec4(0.133f, 0.773f, 0.369f, 1.0f), "VALID");
+                            ImGui::TextColored(ImVec4(0.133f, 0.773f, 0.369f, 1.0f), "OK");
                         } else {
-                            ImGui::TextColored(ImVec4(0.937f, 0.267f, 0.267f, 1.0f), "SHORT/OPEN");
+                            ImGui::TextColored(ImVec4(0.937f, 0.267f, 0.267f, 1.0f), "ERR");
                         }
                     }
                     ImGui::EndChild();
@@ -1451,6 +1729,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     const auto canvas_edit = tonegrid::ui::draw_interactive_board_canvas(
                         active_board, active_validation, canvas_viewport, ImVec2(avail.x, avail.y - 24.0f));
+                    schematic_viewport.selected_component_id = canvas_viewport.selected_component_id;
 
                     if (canvas_edit.board_mutated) {
                         if (canvas_edit.dropped_catalog_index >= 0) {
@@ -1502,25 +1781,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                     } else if (std::string_view(part.type) == "Pot") {
                                         const int c0 = std::clamp(hole.col, 0, std::max(0, dims.columns - 3));
                                         const int r0 = std::clamp(hole.row, 0, std::max(0, dims.rows - 3));
+                                        // Real 1-2-3 horizontal pin order on breadboard: 1=ccw, 2=wiper, 3=cw
                                         placed.pins = {
-                                            {"cw", "", is_bb ? clamp_pos(c0, hole.row) : clamp_pos(hole.col, r0)},
+                                            {"ccw", "", is_bb ? clamp_pos(c0, hole.row) : clamp_pos(hole.col, r0)},
                                             {"wiper", "", is_bb ? clamp_pos(c0 + 1, hole.row) : clamp_pos(hole.col, r0 + 1)},
-                                            {"ccw", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
+                                            {"cw", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
                                         };
                                     } else if (std::string_view(part.type) == "BJT" || std::string_view(part.type) == "JFET") {
                                         const int c0 = std::clamp(hole.col, 0, std::max(0, dims.columns - 3));
                                         const int r0 = std::clamp(hole.row, 0, std::max(0, dims.rows - 3));
                                         if (std::string_view(part.type) == "BJT") {
                                             placed.pins = {
-                                                {"c", "", is_bb ? clamp_pos(c0, hole.row) : clamp_pos(hole.col, r0)},
+                                                {"e", "", is_bb ? clamp_pos(c0, hole.row) : clamp_pos(hole.col, r0)},
                                                 {"b", "", is_bb ? clamp_pos(c0 + 1, hole.row) : clamp_pos(hole.col, r0 + 1)},
-                                                {"e", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
+                                                {"c", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
                                             };
                                         } else {
                                             placed.pins = {
                                                 {"d", "", is_bb ? clamp_pos(c0, hole.row) : clamp_pos(hole.col, r0)},
-                                                {"g", "", is_bb ? clamp_pos(c0 + 1, hole.row) : clamp_pos(hole.col, r0 + 1)},
-                                                {"s", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
+                                                {"s", "", is_bb ? clamp_pos(c0 + 1, hole.row) : clamp_pos(hole.col, r0 + 1)},
+                                                {"g", "", is_bb ? clamp_pos(c0 + 2, hole.row) : clamp_pos(hole.col, r0 + 2)},
                                             };
                                         }
                                     } else if (std::string_view(part.type) == "OpAmp" || std::string_view(part.type) == "IC") {
@@ -1597,6 +1877,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         "Drag parts from left | R: Rotate | Del: Delete | Wire/Cut tools | Wheel: Zoom%s%s",
                         status_toast.empty() ? "" : " | ",
                         status_toast.c_str());
+                    } // end Board mode
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
@@ -1722,7 +2003,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 ImGui::PopFont();
 
                                 if (ImGui::Button("Rotate 90\xC2\xB0 (R)", ImVec2(124.0f, 26.0f))) {
-                                    if (tonegrid::ui::rotate_component_90_cw(active_board, sel_psim->id)) {
+                                    if (active_mode == WorkspaceMode::Design) {
+                                        if (auto it = schematic_viewport.placements.find(sel_psim->id);
+                                            it != schematic_viewport.placements.end()) {
+                                            it->second.rotation = (it->second.rotation + 90) % 360;
+                                            status_toast = "Rotated " + sel_psim->id;
+                                        }
+                                    } else if (tonegrid::ui::rotate_component_90_cw(active_board, sel_psim->id)) {
                                         active_validation = tonegrid::layout::extract_physical_nets(active_board);
                                         tonegrid::layout::sync_board_into_psim(active_project, active_board, true);
                                         active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
@@ -1736,25 +2023,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 if (ImGui::Button("Delete", ImVec2(114.0f, 26.0f))) {
                                     const std::string del_id = sel_psim->id;
                                     active_board.remove_component(del_id);
+                                    schematic_viewport.placements.erase(del_id);
                                     active_project.components.erase(
                                         std::remove_if(active_project.components.begin(), active_project.components.end(),
                                             [&](const auto& c) { return c.id == del_id; }),
                                         active_project.components.end());
                                     canvas_viewport.selected_component_id.clear();
+                                    schematic_viewport.selected_component_id.clear();
                                     prop_synced_id.clear();
                                     sel_psim = nullptr;
                                     sel_placed = nullptr;
-                                    active_validation = tonegrid::layout::extract_physical_nets(active_board);
-                                    tonegrid::layout::sync_board_into_psim(active_project, active_board, true);
-                                    active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
-                                    active_bom = tonegrid::ui::build_bom_from_netlist(active_layout_netlist);
+                                    if (active_mode == WorkspaceMode::Design) {
+                                        tonegrid::layout::rebuild_psim_nets(active_project);
+                                        regenerate_board(router_board_type);
+                                    } else {
+                                        active_validation = tonegrid::layout::extract_physical_nets(active_board);
+                                        tonegrid::layout::sync_board_into_psim(active_project, active_board, true);
+                                        active_layout_netlist = tonegrid::layout::psim_to_layout_netlist(active_project);
+                                        active_bom = tonegrid::ui::build_bom_from_netlist(active_layout_netlist);
+                                    }
                                     trigger_live_dsp_rebuild();
                                     status_toast = "Deleted " + del_id;
                                 }
                                 ImGui::PopStyleColor();
 
-                                if (sel_placed != nullptr) {
-                                    if (sel_psim != nullptr && (sel_psim->type == "OpAmp" || sel_psim->type == "IC")) {
+                                if (sel_psim != nullptr) {
+                                    if (sel_psim->type == "OpAmp" || sel_psim->type == "IC") {
                                         if (const auto* spec = tonegrid::ui::find_ic_spec(
                                                 sel_psim->model.empty() ? sel_psim->value : sel_psim->model)) {
                                             ImGui::Spacing();
@@ -1769,13 +2063,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         }
                                     }
                                     ImGui::Spacing();
-                                    ImGui::TextDisabled("Pins & Electrical Nets:");
+                                    ImGui::TextDisabled("Pin Nets (editable):");
                                     ImGui::PushFont(fonts.mono);
-                                    for (const auto& pin : sel_placed->pins) {
-                                        ImGui::BulletText("%s -> %s (%d,%d)",
-                                            pin.pin_name.c_str(), pin.net_name.c_str(), pin.pos.col, pin.pos.row);
+                                    bool pin_net_edited = false;
+                                    for (std::size_t pi = 0; pi < sel_psim->pins.size(); ++pi) {
+                                        char net_buf[48] = "";
+                                        strncpy_s(net_buf, sizeof(net_buf), sel_psim->pins[pi].net_name.c_str(), _TRUNCATE);
+                                        ImGui::PushID(static_cast<int>(pi));
+                                        ImGui::AlignTextToFramePadding();
+                                        ImGui::Text("%-7s", sel_psim->pins[pi].pin_name.c_str());
+                                        ImGui::SameLine();
+                                        ImGui::SetNextItemWidth(-1.0f);
+                                        if (ImGui::InputText("##pin_net", net_buf, sizeof(net_buf),
+                                                             ImGuiInputTextFlags_EnterReturnsTrue) ||
+                                            ImGui::IsItemDeactivatedAfterEdit()) {
+                                            if (sel_psim->pins[pi].net_name != net_buf) {
+                                                sel_psim->pins[pi].net_name = net_buf;
+                                                pin_net_edited = true;
+                                            }
+                                        }
+                                        ImGui::PopID();
                                     }
                                     ImGui::PopFont();
+                                    if (pin_net_edited) {
+                                        tonegrid::layout::rebuild_psim_nets(active_project);
+                                        regenerate_board(router_board_type);
+                                        trigger_live_dsp_rebuild();
+                                        status_toast = "Updated pin nets for " + sel_psim->id;
+                                    }
                                 }
                             } else {
                                 ImGui::PushFont(fonts.semibold);

@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "name": "Klon Centaur Overdrive (GGG)",
+  "supply_voltage": 9.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R1", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "100nF", "pins": {"a": "in", "b": "n_in1"}},
+    {"id": "R2", "type": "R", "value": "10k", "pins": {"a": "n_in1", "b": "n_in_op"}},
+    {"id": "R3", "type": "R", "value": "100k", "pins": {"a": "n_in_op", "b": "0"}},
+
+    {"id": "U1A", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "n_in_op", "in_neg": "n_fb1", "out": "n_oa1"}},
+    {"id": "R4", "type": "R", "value": "1.5k", "pins": {"a": "n_fb1", "b": "n_c2"}},
+    {"id": "C2", "type": "C", "value": "82nF", "pins": {"a": "n_c2", "b": "0"}},
+    {"id": "VR1", "type": "Pot", "label": "Gain", "value": "100k", "taper": "log", "position": 0.60,
+     "pins": {"cw": "n_fb1", "wiper": "n_fb1", "ccw": "n_oa1"}},
+    {"id": "C3", "type": "C", "value": "390pF", "pins": {"a": "n_fb1", "b": "n_oa1"}},
+
+    {"id": "C4", "type": "C", "value": "1uF", "pins": {"a": "n_oa1", "b": "n_r5"}},
+    {"id": "R5", "type": "R", "value": "1k", "pins": {"a": "n_r5", "b": "n_clip"}},
+    {"id": "D1", "type": "Diode", "model": "1N34A", "pins": {"anode": "n_clip", "cathode": "0"}},
+    {"id": "D2", "type": "Diode", "model": "1N34A", "pins": {"anode": "0", "cathode": "n_clip"}},
+
+    {"id": "R6", "type": "R", "value": "15k", "pins": {"a": "n_clip", "b": "n_sum"}},
+    {"id": "R7", "type": "R", "value": "27k", "pins": {"a": "n_in_op", "b": "n_sum"}},
+
+    {"id": "U1B", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "0", "in_neg": "n_sum", "out": "n_oa2"}},
+    {"id": "R8", "type": "R", "value": "15k", "pins": {"a": "n_sum", "b": "n_oa2"}},
+    {"id": "C5", "type": "C", "value": "3.9nF", "pins": {"a": "n_sum", "b": "n_tr_w"}},
+    {"id": "R9", "type": "R", "value": "1.8k", "pins": {"a": "n_oa2", "b": "n_tr_cw"}},
+    {"id": "VR2", "type": "Pot", "label": "Treble", "value": "10k", "taper": "linear", "position": 0.55,
+     "pins": {"cw": "n_tr_cw", "wiper": "n_tr_w", "ccw": "n_sum"}},
+
+    {"id": "C6", "type": "C", "value": "4.7uF", "pins": {"a": "n_oa2", "b": "n_vol_top"}},
+    {"id": "VR3", "type": "Pot", "label": "Output", "value": "10k", "taper": "log", "position": 0.55,
+     "pins": {"cw": "n_vol_top", "wiper": "out", "ccw": "0"}}
+  ]
+}

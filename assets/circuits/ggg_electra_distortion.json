@@ -1,0 +1,22 @@
+{
+  "format_version": 1,
+  "name": "Electra Distortion (GGG)",
+  "supply_voltage": 9.0,
+  "input_node": "in",
+  "output_node": "out",
+  "components": [
+    {"id": "R_in", "type": "R", "value": "1M", "pins": {"a": "in", "b": "0"}},
+    {"id": "C1", "type": "C", "value": "100nF", "pins": {"a": "in", "b": "n_b"}},
+    {"id": "R1", "type": "R", "value": "2.2M", "pins": {"a": "n_c", "b": "n_b"}},
+    {"id": "R2", "type": "R", "value": "22k", "pins": {"a": "vcc", "b": "n_c"}},
+    {"id": "R3", "type": "R", "value": "680", "pins": {"a": "n_e", "b": "0"}},
+    {"id": "Q1", "type": "BJT", "model": "2N3904", "polarity": "NPN",
+     "pins": {"c": "n_c", "b": "n_b", "e": "n_e"}},
+
+    {"id": "C2", "type": "C", "value": "100nF", "pins": {"a": "n_c", "b": "n_clip"}},
+    {"id": "D1", "type": "Diode", "model": "1N4148", "pins": {"anode": "n_clip", "cathode": "0"}},
+    {"id": "D2", "type": "Diode", "model": "LED", "pins": {"anode": "0", "cathode": "n_clip"}},
+    {"id": "VR1", "type": "Pot", "label": "Volume", "value": "100k", "taper": "log", "position": 0.60,
+     "pins": {"cw": "n_clip", "wiper": "out", "ccw": "0"}}
+  ]
+}
