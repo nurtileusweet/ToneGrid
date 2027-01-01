@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace tonegrid::ui {
@@ -27,8 +29,9 @@ ImVec4 rgba_hex(unsigned int rgb, float alpha = 1.0f) {
 
 } // namespace
 
-ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir) {
+ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir, float dpi_scale) {
     ThemeFonts fonts{};
+    const float scale = std::clamp(dpi_scale, 0.75f, 3.5f);
 
     static ImVector<ImWchar> glyph_ranges;
     if (glyph_ranges.empty()) {
@@ -43,21 +46,31 @@ ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir) {
     }
     const ImWchar* ranges = glyph_ranges.Data;
 
-    auto try_load = [&](const std::string& primary, const std::string& fallback, float size_px) -> ImFont* {
+    ImFontConfig cfg{};
+    cfg.OversampleH = 2;
+    cfg.OversampleV = 2;
+    cfg.PixelSnapH = true;
+
+    auto try_load = [&](const std::string& primary, const std::string& fallback1, const std::string& fallback2, float size_px) -> ImFont* {
         if (!primary.empty() && file_exists_utf8(primary)) {
-            return io.Fonts->AddFontFromFileTTF(primary.c_str(), size_px, nullptr, ranges);
+            return io.Fonts->AddFontFromFileTTF(primary.c_str(), size_px, &cfg, ranges);
         }
-        if (!fallback.empty() && file_exists_utf8(fallback)) {
-            return io.Fonts->AddFontFromFileTTF(fallback.c_str(), size_px, nullptr, ranges);
+        if (!fallback1.empty() && file_exists_utf8(fallback1)) {
+            return io.Fonts->AddFontFromFileTTF(fallback1.c_str(), size_px, &cfg, ranges);
+        }
+        if (!fallback2.empty() && file_exists_utf8(fallback2)) {
+            return io.Fonts->AddFontFromFileTTF(fallback2.c_str(), size_px, &cfg, ranges);
         }
         return nullptr;
     };
 
     const std::string base = (assets_dir != nullptr) ? (std::string(assets_dir) + "/fonts/") : std::string();
+    const float ui_px = std::round(16.5f * scale);
+    const float mono_px = std::round(14.5f * scale);
 
-    fonts.regular = try_load(base + "Inter-Regular.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", 16.5f);
-    fonts.semibold = try_load(base + "Inter-SemiBold.ttf", "C:\\Windows\\Fonts\\seguisb.ttf", 16.5f);
-    fonts.mono = try_load(base + "JetBrainsMono-Regular.ttf", "C:\\Windows\\Fonts\\consola.ttf", 14.5f);
+    fonts.regular = try_load(base + "Inter-Regular.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "", ui_px);
+    fonts.semibold = try_load(base + "Inter-SemiBold.ttf", "C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", ui_px);
+    fonts.mono = try_load(base + "JetBrainsMono-Regular.ttf", "C:\\Windows\\Fonts\\CascadiaMono.ttf", "C:\\Windows\\Fonts\\consola.ttf", mono_px);
 
     if (fonts.regular == nullptr) {
         fonts.regular = io.Fonts->AddFontDefault();
@@ -71,9 +84,10 @@ ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir) {
     return fonts;
 }
 
-void apply_tone3000_theme() {
-    ImGui::StyleColorsDark();
+void apply_tone3000_theme(float dpi_scale) {
     ImGuiStyle& s = ImGui::GetStyle();
+    s = ImGuiStyle{}; // Reset base unscaled geometry so repeated WM_DPICHANGED calls never compound
+    ImGui::StyleColorsDark(&s);
 
     // Geometry: crisp TONE3000 card rounding and 1px hairline borders
     s.WindowPadding = ImVec2(10.0f, 10.0f);
@@ -148,6 +162,11 @@ void apply_tone3000_theme() {
     c[ImGuiCol_TableBorderLight]     = rgba_hex(0x22222B);
     c[ImGuiCol_TableRowBg]           = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_TableRowBgAlt]        = rgba_hex(0x18181E, 0.65f);
+
+    const float scale = std::clamp(dpi_scale, 0.75f, 3.5f);
+    if (std::fabs(scale - 1.0f) > 0.01f) {
+        s.ScaleAllSizes(scale);
+    }
 }
 
 } // namespace tonegrid::ui

@@ -14,11 +14,84 @@ namespace {
 constexpr double kGmin = 1.0e-12;
 constexpr double kMinPotResistance = 1.0e-3;
 constexpr double kThermalVoltage = 0.02585; // Vt at ~300K (Volts)
+constexpr double kInvThermalVoltage = 1.0 / kThermalVoltage;
 constexpr int kMaxNewtonIterations = 32;
+constexpr int kMaxFastSchurN = 16;
 constexpr double kNewtonVoltageTol = 5.0e-6;
+constexpr double kResidualScaledVoltageTol = 2.5e-7;
 constexpr double kMaxDiodeExpArg = 28.0;
 constexpr double kOpAmpOutputConductance = 1.0 / 50.0; // 50 Ohm output impedance
 constexpr double kOpAmpInputLeak = 1.0e-9;             // 1 GOhm input bias leak
+
+// Fast stack-resident dense linear solver (1 <= n <= kMaxFastSchurN) with closed-form 1x1/2x2
+// and partial-pivoted Gaussian elimination. Eliminates Eigen::PartialPivLU matrix copy and
+// dynamic permutation overhead inside the 96 kHz Newton-Raphson inner loop.
+[[nodiscard]] bool solve_small_dense(double* A, double* b, double* x, int n) noexcept {
+    if (n == 1) {
+        const double a00 = A[0];
+        if (!(std::fabs(a00) > 1.0e-30) || !std::isfinite(a00)) {
+            return false;
+        }
+        x[0] = b[0] / a00;
+        return std::isfinite(x[0]);
+    }
+    if (n == 2) {
+        const double det = A[0] * A[3] - A[1] * A[2];
+        if (!(std::fabs(det) > 1.0e-30) || !std::isfinite(det)) {
+            return false;
+        }
+        const double inv_det = 1.0 / det;
+        x[0] = (b[0] * A[3] - b[1] * A[1]) * inv_det;
+        x[1] = (A[0] * b[1] - A[2] * b[0]) * inv_det;
+        return std::isfinite(x[0]) && std::isfinite(x[1]);
+    }
+
+    for (int k = 0; k < n; ++k) {
+        int piv = k;
+        double max_abs = std::fabs(A[k * n + k]);
+        for (int r = k + 1; r < n; ++r) {
+            const double v = std::fabs(A[r * n + k]);
+            if (v > max_abs) {
+                max_abs = v;
+                piv = r;
+            }
+        }
+        if (!(max_abs > 1.0e-30) || !std::isfinite(max_abs)) {
+            return false;
+        }
+        if (piv != k) {
+            for (int c = k; c < n; ++c) {
+                std::swap(A[k * n + c], A[piv * n + c]);
+            }
+            std::swap(b[k], b[piv]);
+        }
+        const double inv_diag = 1.0 / A[k * n + k];
+        for (int r = k + 1; r < n; ++r) {
+            const double factor = A[r * n + k] * inv_diag;
+            if (factor != 0.0) {
+                const double* row_k = A + k * n;
+                double* row_r = A + r * n;
+                for (int c = k + 1; c < n; ++c) {
+                    row_r[c] -= factor * row_k[c];
+                }
+                b[r] -= factor * b[k];
+            }
+        }
+    }
+
+    for (int r = n - 1; r >= 0; --r) {
+        double sum = b[r];
+        const double* row_r = A + r * n;
+        for (int c = r + 1; c < n; ++c) {
+            sum -= row_r[c] * x[c];
+        }
+        x[r] = sum / row_r[r];
+        if (!std::isfinite(x[r])) {
+            return false;
+        }
+    }
+    return true;
+}
 
 struct ResistorBranch {
     NodeId node_a = kGroundNodeId;
@@ -50,8 +123,11 @@ struct DiodeBranch {
     NodeId cathode = kGroundNodeId;
     double is = 2.52e-9;
     double v_te = 1.752 * kThermalVoltage;
+    double inv_v_te = 1.0 / (1.752 * kThermalVoltage);
     double v_crit = 0.6;
     double v_prev = 0.0;
+    int nl_a = -1;
+    int nl_k = -1;
 };
 
 struct OpAmpBranch {
@@ -63,6 +139,9 @@ struct OpAmpBranch {
     double output_conductance = kOpAmpOutputConductance;
     double input_conductance = kOpAmpInputLeak;
     double vd_prev = 0.0;
+    int nl_pos = -1;
+    int nl_neg = -1;
+    int nl_out = -1;
 };
 
 struct BjtBranch {
@@ -74,9 +153,13 @@ struct BjtBranch {
     double alpha_r = 2.0 / 3.0;
     double is = 1.0e-14;
     double v_te = kThermalVoltage;
+    double inv_v_te = kInvThermalVoltage;
     double v_crit = 0.7;
     double vbe_prev = 0.0;
     double vbc_prev = 0.0;
+    int nl_c = -1;
+    int nl_b = -1;
+    int nl_e = -1;
 };
 
 struct JfetBranch {
@@ -88,6 +171,9 @@ struct JfetBranch {
     double lambda = 0.02;
     double vgs_prev = 0.0;
     double vds_prev = 0.0;
+    int nl_d = -1;
+    int nl_g = -1;
+    int nl_s = -1;
 };
 
 struct TriodeBranch {
@@ -100,8 +186,14 @@ struct TriodeBranch {
     double kp = 600.0;
     double kvb = 300.0;
     double vct = 0.5;
+    double inv_mu = 0.01;
+    double inv_kp = 1.0 / 600.0;
+    double scale_kg1 = 2.0 / 1060.0;
     double vgk_prev = 0.0;
     double vpk_prev = 0.0;
+    int nl_p = -1;
+    int nl_g = -1;
+    int nl_k = -1;
 };
 
 [[nodiscard]] double effective_pot_ratio(double position, PotTaper taper) noexcept {
@@ -158,19 +250,20 @@ void stamp_current_source(Eigen::VectorXd& rhs, NodeId from_node, NodeId to_node
 void evaluate_pn_junction(
     double is,
     double v_te,
+    double inv_v_te,
     double v_j,
     double& out_i,
     double& out_g) noexcept {
+    static const double kExpMax = std::exp(kMaxDiodeExpArg);
     const double v_max = v_te * kMaxDiodeExpArg;
     if (v_j <= v_max) {
-        const double arg = std::max(-80.0, v_j / v_te);
+        const double arg = std::max(-80.0, v_j * inv_v_te);
         const double exp_v = std::exp(arg);
         out_i = is * (exp_v - 1.0) + kGmin * v_j;
-        out_g = (is / v_te) * exp_v + kGmin;
+        out_g = (is * inv_v_te) * exp_v + kGmin;
     } else {
-        const double exp_max = std::exp(kMaxDiodeExpArg);
-        const double id_max = is * (exp_max - 1.0) + kGmin * v_max;
-        out_g = (is / v_te) * exp_max + kGmin;
+        const double id_max = is * (kExpMax - 1.0) + kGmin * v_max;
+        out_g = (is * inv_v_te) * kExpMax + kGmin;
         out_i = id_max + out_g * (v_j - v_max);
     }
 }
@@ -287,19 +380,20 @@ void evaluate_triode_plate_current(
     double& out_gpk) noexcept {
     const double s2 = t.kvb + vpk * vpk;
     const double s = std::sqrt(std::max(1.0e-6, s2));
+    const double inv_s = 1.0 / s;
     const double vg_eff = vgk + t.vct;
-    const double u = (1.0 / std::max(1.0, t.mu)) + (vg_eff / s);
-    const double du_dvgk = 1.0 / s;
-    const double du_dvpk = -(vg_eff * vpk) / (s * s2);
+    const double u = t.inv_mu + (vg_eff * inv_s);
+    const double du_dvgk = inv_s;
+    const double du_dvpk = -(vg_eff * vpk) * inv_s / s2;
 
     const double x = t.kp * u;
     double sp_x = 0.0;
     double sig_x = 0.0;
     softplus_eval(x, 1.0, sp_x, sig_x);
 
-    const double e1 = (vpk / t.kp) * sp_x;
+    const double e1 = (vpk * t.inv_kp) * sp_x;
     const double de1_dvgk = vpk * sig_x * du_dvgk;
-    const double de1_dvpk = (sp_x / t.kp) + vpk * sig_x * du_dvpk;
+    const double de1_dvpk = (sp_x * t.inv_kp) + vpk * sig_x * du_dvpk;
 
     constexpr double kE1Knee = 0.20;
     double e_pos = 0.0;
@@ -307,9 +401,9 @@ void evaluate_triode_plate_current(
     softplus_eval(e1, kE1Knee, e_pos, de_pos_de1);
     const double e_safe = std::max(1.0e-9, e_pos);
 
-    const double scale = 2.0 / std::max(1.0, t.kg1);
-    const double ip_raw = scale * std::pow(e_safe, t.ex);
-    const double dip_de1 = scale * t.ex * std::pow(e_safe, t.ex - 1.0) * de_pos_de1;
+    const double p_ex_m1 = std::pow(e_safe, t.ex - 1.0);
+    const double ip_raw = t.scale_kg1 * p_ex_m1 * e_safe;
+    const double dip_de1 = t.scale_kg1 * t.ex * p_ex_m1 * de_pos_de1;
 
     // Smooth forward plate conduction gate w(vpk) = sigmoid(vpk / 2.0)
     const double z_w = std::clamp(vpk * 0.5, -30.0, 30.0);
@@ -376,6 +470,8 @@ struct CircuitSolver::Impl {
     std::vector<int> lin_indices;
     std::vector<int> full_to_nl; // size system_size, -1 if linear
     Eigen::MatrixXd schur_A_LL;
+    Eigen::MatrixXd schur_inv_LL; // Precomputed A_LL^-1 (eliminates per-sample LU back-solve)
+    Eigen::MatrixXd schur_id_LL;
     Eigen::MatrixXd schur_A_LN;
     Eigen::MatrixXd schur_A_NL;
     Eigen::MatrixXd schur_K;     // A_LL^-1 * A_LN
@@ -507,6 +603,33 @@ struct CircuitSolver::Impl {
             }
         }
 
+        // Cache direct reduced indices inside every nonlinear device branch so the 96 kHz
+        // Newton loop never touches full_to_nl indirections or bounds checks.
+        for (auto& d : diodes) {
+            d.nl_a = nl_slot(d.anode);
+            d.nl_k = nl_slot(d.cathode);
+        }
+        for (auto& oa : opamps) {
+            oa.nl_pos = nl_slot(oa.in_pos);
+            oa.nl_neg = nl_slot(oa.in_neg);
+            oa.nl_out = nl_slot(oa.out);
+        }
+        for (auto& q : bjts) {
+            q.nl_c = nl_slot(q.c);
+            q.nl_b = nl_slot(q.b);
+            q.nl_e = nl_slot(q.e);
+        }
+        for (auto& q : jfets) {
+            q.nl_d = nl_slot(q.d);
+            q.nl_g = nl_slot(q.g);
+            q.nl_s = nl_slot(q.s);
+        }
+        for (auto& t : triodes) {
+            t.nl_p = nl_slot(t.p);
+            t.nl_g = nl_slot(t.g);
+            t.nl_k = nl_slot(t.k);
+        }
+
         // Only enable Schur reduction when there are linear nodes to eliminate.
         if (lin_indices.size() < 2 || nl_indices.empty()) {
             return;
@@ -515,11 +638,15 @@ struct CircuitSolver::Impl {
         const auto nL = static_cast<Eigen::Index>(lin_indices.size());
         const auto nN = static_cast<Eigen::Index>(nl_indices.size());
         schur_A_LL.setZero(nL, nL);
+        schur_inv_LL.setZero(nL, nL);
+        schur_id_LL = Eigen::MatrixXd::Identity(nL, nL);
         schur_A_LN.setZero(nL, nN);
         schur_A_NL.setZero(nN, nL);
         schur_K.setZero(nL, nN);
         schur_S_NN.setZero(nN, nN);
         schur_jac.setZero(nN, nN);
+        schur_lu_LL = Eigen::PartialPivLU<Eigen::MatrixXd>(nL);
+        schur_nr_lu = Eigen::PartialPivLU<Eigen::MatrixXd>(nN);
         schur_b_L.setZero(nL);
         schur_b_N.setZero(nN);
         schur_y_L.setZero(nL);
@@ -557,7 +684,12 @@ struct CircuitSolver::Impl {
         }
 
         schur_lu_LL.compute(schur_A_LL);
-        schur_K.noalias() = schur_lu_LL.solve(schur_A_LN);
+        schur_inv_LL.noalias() = schur_lu_LL.solve(schur_id_LL);
+        if (!schur_inv_LL.allFinite()) {
+            use_schur = false;
+            return;
+        }
+        schur_K.noalias() = schur_inv_LL * schur_A_LN;
         if (!schur_K.allFinite()) {
             use_schur = false;
             return;
@@ -590,7 +722,7 @@ struct CircuitSolver::Impl {
         for (const auto& d : diodes) {
             double id = 0.0;
             double gd = 0.0;
-            evaluate_pn_junction(d.is, d.v_te, d.v_prev, id, gd);
+            evaluate_pn_junction(d.is, d.v_te, d.inv_v_te, d.v_prev, id, gd);
             const double i_eq = id - gd * d.v_prev;
             stamp_conductance(jac, d.anode, d.cathode, gd);
             stamp_current_source(rhs, d.anode, d.cathode, i_eq);
@@ -622,8 +754,8 @@ struct CircuitSolver::Impl {
         for (const auto& q : bjts) {
             double i_f = 0.0, g_f = 0.0;
             double i_r = 0.0, g_r = 0.0;
-            evaluate_pn_junction(q.is, q.v_te, q.vbe_prev, i_f, g_f);
-            evaluate_pn_junction(q.is, q.v_te, q.vbc_prev, i_r, g_r);
+            evaluate_pn_junction(q.is, q.v_te, q.inv_v_te, q.vbe_prev, i_f, g_f);
+            evaluate_pn_junction(q.is, q.v_te, q.inv_v_te, q.vbc_prev, i_r, g_r);
 
             const double s = q.polarity_sign;
             // Branch currents leaving terminals (for NPN s=+1):
@@ -659,7 +791,7 @@ struct CircuitSolver::Impl {
 
             // Gate-source PN diode (prevents forward-biased gate from floating)
             double igs = 0.0, ggs = 0.0;
-            evaluate_pn_junction(1.0e-14, kThermalVoltage, q.vgs_prev, igs, ggs);
+            evaluate_pn_junction(1.0e-14, kThermalVoltage, kInvThermalVoltage, q.vgs_prev, igs, ggs);
             const double igs_eq = igs - ggs * q.vgs_prev;
             stamp_conductance(jac, q.g, q.s, ggs);
             stamp_current_source(rhs, q.g, q.s, igs_eq);
@@ -677,7 +809,7 @@ struct CircuitSolver::Impl {
 
             // Soft grid-cathode conduction when grid goes positive (authentic tube blocking compression)
             double igk = 0.0, ggk = 0.0;
-            evaluate_pn_junction(1.0e-9, 0.08, t.vgk_prev, igk, ggk);
+            evaluate_pn_junction(1.0e-9, 0.08, 12.5, t.vgk_prev, igk, ggk);
             const double igk_eq = igk - ggk * t.vgk_prev;
             stamp_conductance(jac, t.g, t.k, ggk);
             stamp_current_source(rhs, t.g, t.k, igk_eq);
@@ -691,46 +823,41 @@ struct CircuitSolver::Impl {
         return full_to_nl[id - 1];
     }
 
-    [[nodiscard]] double voltage_at_nl(const Eigen::VectorXd& vec_N, NodeId id) const noexcept {
-        const int s = nl_slot(id);
-        return (s >= 0) ? vec_N(s) : 0.0;
-    }
-
-    void stamp_nonlinear_devices_reduced(Eigen::MatrixXd& jac, Eigen::VectorXd& rhs) const noexcept {
-        auto add_m = [&](NodeId r, NodeId c, double val) {
-            const int sr = nl_slot(r);
-            const int sc = nl_slot(c);
-            if (sr >= 0 && sc >= 0 && std::isfinite(val)) {
-                jac(sr, sc) += val;
+    // Stamps nonlinear devices using pre-mapped reduced indices into a generic row-major buffer
+    // (or Eigen matrix via template lambda) with zero full_to_nl hash/vector lookups.
+    template <typename AddMatFn, typename AddRhsFn>
+    void stamp_nonlinear_devices_fast(AddMatFn&& add_m, AddRhsFn&& add_rhs) const noexcept {
+        auto add_g = [&](int sa, int sb, double g) noexcept {
+            if (sa == sb || !(g > 0.0)) return;
+            if (sa >= 0) add_m(sa, sa, g);
+            if (sb >= 0) add_m(sb, sb, g);
+            if (sa >= 0 && sb >= 0) {
+                add_m(sa, sb, -g);
+                add_m(sb, sa, -g);
             }
         };
-        auto add_g = [&](NodeId a, NodeId b, double g) {
-            if (a == b || !(g > 0.0) || !std::isfinite(g)) return;
-            add_m(a, a, g);
-            add_m(b, b, g);
-            add_m(a, b, -g);
-            add_m(b, a, -g);
+        auto add_vccs = [&](int op, int on, int cp, int cn, double gm) noexcept {
+            if (op >= 0) {
+                if (cp >= 0) add_m(op, cp, gm);
+                if (cn >= 0) add_m(op, cn, -gm);
+            }
+            if (on >= 0) {
+                if (cp >= 0) add_m(on, cp, -gm);
+                if (cn >= 0) add_m(on, cn, gm);
+            }
         };
-        auto add_vccs = [&](NodeId op, NodeId on, NodeId cp, NodeId cn, double gm) {
-            add_m(op, cp, gm);
-            add_m(op, cn, -gm);
-            add_m(on, cp, -gm);
-            add_m(on, cn, gm);
-        };
-        auto add_i = [&](NodeId from_n, NodeId to_n, double cur) {
-            if (from_n == to_n || !std::isfinite(cur)) return;
-            const int sf = nl_slot(from_n);
-            const int st = nl_slot(to_n);
-            if (sf >= 0) rhs(sf) -= cur;
-            if (st >= 0) rhs(st) += cur;
+        auto add_i = [&](int sf, int st, double cur) noexcept {
+            if (sf == st) return;
+            if (sf >= 0) add_rhs(sf, -cur);
+            if (st >= 0) add_rhs(st, cur);
         };
 
         for (const auto& d : diodes) {
             double id = 0.0, gd = 0.0;
-            evaluate_pn_junction(d.is, d.v_te, d.v_prev, id, gd);
+            evaluate_pn_junction(d.is, d.v_te, d.inv_v_te, d.v_prev, id, gd);
             const double i_eq = id - gd * d.v_prev;
-            add_g(d.anode, d.cathode, gd);
-            add_i(d.anode, d.cathode, i_eq);
+            add_g(d.nl_a, d.nl_k, gd);
+            add_i(d.nl_a, d.nl_k, i_eq);
         }
 
         for (const auto& oa : opamps) {
@@ -744,68 +871,68 @@ struct CircuitSolver::Impl {
             const double g_out = oa.output_conductance;
             const double gm = g_out * dv_dvd;
 
-            add_m(oa.out, oa.out, g_out);
-            add_m(oa.out, oa.in_pos, -gm);
-            add_m(oa.out, oa.in_neg, gm);
-            const int so = nl_slot(oa.out);
-            if (so >= 0) {
-                rhs(so) += g_out * v_target - gm * oa.vd_prev;
+            if (oa.nl_out >= 0) {
+                add_m(oa.nl_out, oa.nl_out, g_out);
+                if (oa.nl_pos >= 0) add_m(oa.nl_out, oa.nl_pos, -gm);
+                if (oa.nl_neg >= 0) add_m(oa.nl_out, oa.nl_neg, gm);
+                add_rhs(oa.nl_out, g_out * v_target - gm * oa.vd_prev);
             }
         }
 
         for (const auto& q : bjts) {
             double i_f = 0.0, g_f = 0.0, i_r = 0.0, g_r = 0.0;
-            evaluate_pn_junction(q.is, q.v_te, q.vbe_prev, i_f, g_f);
-            evaluate_pn_junction(q.is, q.v_te, q.vbc_prev, i_r, g_r);
+            evaluate_pn_junction(q.is, q.v_te, q.inv_v_te, q.vbe_prev, i_f, g_f);
+            evaluate_pn_junction(q.is, q.v_te, q.inv_v_te, q.vbc_prev, i_r, g_r);
             const double s = q.polarity_sign;
             const double i_f_eq = i_f - g_f * q.vbe_prev;
             const double i_r_eq = i_r - g_r * q.vbc_prev;
 
-            add_vccs(q.b, q.e, q.b, q.e, (1.0 - q.alpha_f) * g_f);
-            add_vccs(q.c, q.e, q.b, q.e, q.alpha_f * g_f);
-            add_i(q.b, q.e, s * (1.0 - q.alpha_f) * i_f_eq);
-            add_i(q.c, q.e, s * q.alpha_f * i_f_eq);
+            add_vccs(q.nl_b, q.nl_e, q.nl_b, q.nl_e, (1.0 - q.alpha_f) * g_f);
+            add_vccs(q.nl_c, q.nl_e, q.nl_b, q.nl_e, q.alpha_f * g_f);
+            add_i(q.nl_b, q.nl_e, s * (1.0 - q.alpha_f) * i_f_eq);
+            add_i(q.nl_c, q.nl_e, s * q.alpha_f * i_f_eq);
 
-            add_vccs(q.b, q.c, q.b, q.c, (1.0 - q.alpha_r) * g_r);
-            add_vccs(q.e, q.c, q.b, q.c, q.alpha_r * g_r);
-            add_i(q.b, q.c, s * (1.0 - q.alpha_r) * i_r_eq);
-            add_i(q.e, q.c, s * q.alpha_r * i_r_eq);
+            add_vccs(q.nl_b, q.nl_c, q.nl_b, q.nl_c, (1.0 - q.alpha_r) * g_r);
+            add_vccs(q.nl_e, q.nl_c, q.nl_b, q.nl_c, q.alpha_r * g_r);
+            add_i(q.nl_b, q.nl_c, s * (1.0 - q.alpha_r) * i_r_eq);
+            add_i(q.nl_e, q.nl_c, s * q.alpha_r * i_r_eq);
         }
 
         for (const auto& q : jfets) {
             double id = 0.0, gm = 0.0, gds = 0.0;
             evaluate_jfet_drain_current(q, q.vgs_prev, q.vds_prev, id, gm, gds);
             const double id_eq = id - gm * q.vgs_prev - gds * q.vds_prev;
-            add_g(q.d, q.s, gds);
-            add_vccs(q.d, q.s, q.g, q.s, gm);
-            add_i(q.d, q.s, id_eq);
+            add_g(q.nl_d, q.nl_s, gds);
+            add_vccs(q.nl_d, q.nl_s, q.nl_g, q.nl_s, gm);
+            add_i(q.nl_d, q.nl_s, id_eq);
 
             double igs = 0.0, ggs = 0.0;
-            evaluate_pn_junction(1.0e-14, kThermalVoltage, q.vgs_prev, igs, ggs);
+            evaluate_pn_junction(1.0e-14, kThermalVoltage, kInvThermalVoltage, q.vgs_prev, igs, ggs);
             const double igs_eq = igs - ggs * q.vgs_prev;
-            add_g(q.g, q.s, ggs);
-            add_i(q.g, q.s, igs_eq);
+            add_g(q.nl_g, q.nl_s, ggs);
+            add_i(q.nl_g, q.nl_s, igs_eq);
         }
 
         for (const auto& t : triodes) {
             double ip = 0.0, gm = 0.0, gpk = 0.0;
             evaluate_triode_plate_current(t, t.vgk_prev, t.vpk_prev, ip, gm, gpk);
             const double ip_eq = ip - gm * t.vgk_prev - gpk * t.vpk_prev;
-            add_g(t.p, t.k, gpk);
-            add_vccs(t.p, t.k, t.g, t.k, gm);
-            add_i(t.p, t.k, ip_eq);
+            add_g(t.nl_p, t.nl_k, gpk);
+            add_vccs(t.nl_p, t.nl_k, t.nl_g, t.nl_k, gm);
+            add_i(t.nl_p, t.nl_k, ip_eq);
 
             double igk = 0.0, ggk = 0.0;
-            evaluate_pn_junction(1.0e-9, 0.08, t.vgk_prev, igk, ggk);
+            evaluate_pn_junction(1.0e-9, 0.08, 12.5, t.vgk_prev, igk, ggk);
             const double igk_eq = igk - ggk * t.vgk_prev;
-            add_g(t.g, t.k, ggk);
-            add_i(t.g, t.k, igk_eq);
+            add_g(t.nl_g, t.nl_k, ggk);
+            add_i(t.nl_g, t.nl_k, igk_eq);
         }
     }
 
     void solve_nonlinear_schur(const Eigen::VectorXd& rhs_in, int max_iters) noexcept {
         const auto nL = static_cast<Eigen::Index>(lin_indices.size());
         const auto nN = static_cast<Eigen::Index>(nl_indices.size());
+        const int n_int = static_cast<int>(nN);
 
         for (Eigen::Index r = 0; r < nL; ++r) {
             schur_b_L(r) = rhs_in(lin_indices[static_cast<std::size_t>(r)]);
@@ -816,56 +943,115 @@ struct CircuitSolver::Impl {
             schur_x_N(r) = solution(fr);
         }
 
-        // Exact elimination of all purely linear nodes (solved ONCE per sample, outside Newton!).
-        schur_y_L.noalias() = schur_lu_LL.solve(schur_b_L);
+        // Exact elimination of all purely linear nodes via precomputed A_LL^-1 (zero LU solve per sample).
+        schur_y_L.noalias() = schur_inv_LL * schur_b_L;
         schur_b_N.noalias() -= schur_A_NL * schur_y_L;
 
+        auto rd_x = [&](int slot_idx) noexcept -> double {
+            return (slot_idx >= 0) ? schur_x_N(slot_idx) : 0.0;
+        };
+
         for (auto& d : diodes) {
-            d.v_prev = std::clamp(
-                voltage_at_nl(schur_x_N, d.anode) - voltage_at_nl(schur_x_N, d.cathode), -50.0, 50.0);
+            d.v_prev = std::clamp(rd_x(d.nl_a) - rd_x(d.nl_k), -50.0, 50.0);
         }
         for (auto& oa : opamps) {
-            oa.vd_prev = std::clamp(
-                voltage_at_nl(schur_x_N, oa.in_pos) - voltage_at_nl(schur_x_N, oa.in_neg), -50.0, 50.0);
+            oa.vd_prev = std::clamp(rd_x(oa.nl_pos) - rd_x(oa.nl_neg), -50.0, 50.0);
         }
         for (auto& q : bjts) {
-            q.vbe_prev = std::clamp(
-                q.polarity_sign * (voltage_at_nl(schur_x_N, q.b) - voltage_at_nl(schur_x_N, q.e)), -50.0, 50.0);
-            q.vbc_prev = std::clamp(
-                q.polarity_sign * (voltage_at_nl(schur_x_N, q.b) - voltage_at_nl(schur_x_N, q.c)), -50.0, 50.0);
+            q.vbe_prev = std::clamp(q.polarity_sign * (rd_x(q.nl_b) - rd_x(q.nl_e)), -50.0, 50.0);
+            q.vbc_prev = std::clamp(q.polarity_sign * (rd_x(q.nl_b) - rd_x(q.nl_c)), -50.0, 50.0);
         }
         for (auto& q : jfets) {
-            q.vgs_prev = std::clamp(
-                voltage_at_nl(schur_x_N, q.g) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
-            q.vds_prev = std::clamp(
-                voltage_at_nl(schur_x_N, q.d) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
+            q.vgs_prev = std::clamp(rd_x(q.nl_g) - rd_x(q.nl_s), -50.0, 50.0);
+            q.vds_prev = std::clamp(rd_x(q.nl_d) - rd_x(q.nl_s), -50.0, 50.0);
         }
         for (auto& t : triodes) {
-            t.vgk_prev = std::clamp(
-                voltage_at_nl(schur_x_N, t.g) - voltage_at_nl(schur_x_N, t.k), -100.0, 50.0);
-            t.vpk_prev = std::clamp(
-                voltage_at_nl(schur_x_N, t.p) - voltage_at_nl(schur_x_N, t.k), -50.0, 600.0);
+            t.vgk_prev = std::clamp(rd_x(t.nl_g) - rd_x(t.nl_k), -100.0, 50.0);
+            t.vpk_prev = std::clamp(rd_x(t.nl_p) - rd_x(t.nl_k), -50.0, 600.0);
         }
 
+        const bool fast_small = (n_int >= 1 && n_int <= kMaxFastSchurN);
+        double jac_flat[kMaxFastSchurN * kMaxFastSchurN];
+        double rhs_flat[kMaxFastSchurN];
+        double x_next_flat[kMaxFastSchurN];
+        bool prev_any_limited = false;
+
         for (int iter = 0; iter < max_iters; ++iter) {
-            schur_jac = schur_S_NN;
-            schur_rhs_N = schur_b_N;
-            stamp_nonlinear_devices_reduced(schur_jac, schur_rhs_N);
+            if (fast_small) {
+                for (int r = 0; r < n_int; ++r) {
+                    rhs_flat[r] = schur_b_N(r);
+                    double* row_ptr = jac_flat + r * n_int;
+                    for (int c = 0; c < n_int; ++c) {
+                        row_ptr[c] = schur_S_NN(r, c);
+                    }
+                }
+                stamp_nonlinear_devices_fast(
+                    [&](int r, int c, double val) noexcept { jac_flat[r * n_int + c] += val; },
+                    [&](int r, double val) noexcept { rhs_flat[r] += val; });
 
-            schur_nr_lu.compute(schur_jac);
-            schur_prev_x_N = schur_x_N;
-            schur_x_N.noalias() = schur_nr_lu.solve(schur_rhs_N);
+                // Diagonal-scaled KCL residual early-exit: skips LU factorization entirely during
+                // silence / steady state (0 solves) and avoids redundant 2nd LU solve on linear steps!
+                if (iter == 0 || !prev_any_limited) {
+                    double max_scaled_res = 0.0;
+                    for (int r = 0; r < n_int; ++r) {
+                        double ax = -rhs_flat[r];
+                        const double* row_ptr = jac_flat + r * n_int;
+                        for (int c = 0; c < n_int; ++c) {
+                            ax += row_ptr[c] * schur_x_N(c);
+                        }
+                        const double diag = std::max(kGmin, std::fabs(row_ptr[r]));
+                        max_scaled_res = std::max(max_scaled_res, std::fabs(ax) / diag);
+                    }
+                    if (max_scaled_res < kResidualScaledVoltageTol) {
+                        break;
+                    }
+                }
 
-            if (!schur_x_N.allFinite()) {
-                schur_x_N = schur_prev_x_N;
-                break;
+                schur_prev_x_N = schur_x_N;
+                if (!solve_small_dense(jac_flat, rhs_flat, x_next_flat, n_int)) {
+                    schur_x_N = schur_prev_x_N;
+                    break;
+                }
+                for (int r = 0; r < n_int; ++r) {
+                    schur_x_N(r) = x_next_flat[r];
+                }
+            } else {
+                schur_jac = schur_S_NN;
+                schur_rhs_N = schur_b_N;
+                stamp_nonlinear_devices_fast(
+                    [&](int r, int c, double val) noexcept { schur_jac(r, c) += val; },
+                    [&](int r, double val) noexcept { schur_rhs_N(r) += val; });
+
+                if (iter == 0 || !prev_any_limited) {
+                    double max_scaled_res = 0.0;
+                    for (Eigen::Index r = 0; r < nN; ++r) {
+                        double ax = -schur_rhs_N(r);
+                        for (Eigen::Index c = 0; c < nN; ++c) {
+                            ax += schur_jac(r, c) * schur_x_N(c);
+                        }
+                        const double diag = std::max(kGmin, std::fabs(schur_jac(r, r)));
+                        max_scaled_res = std::max(max_scaled_res, std::fabs(ax) / diag);
+                    }
+                    if (max_scaled_res < kResidualScaledVoltageTol) {
+                        break;
+                    }
+                }
+
+                schur_nr_lu.compute(schur_jac);
+                schur_prev_x_N = schur_x_N;
+                schur_x_N.noalias() = schur_nr_lu.solve(schur_rhs_N);
+
+                if (!schur_x_N.allFinite()) {
+                    schur_x_N = schur_prev_x_N;
+                    break;
+                }
             }
 
             bool any_limited = false;
             double max_dev_delta = 0.0;
 
             for (auto& d : diodes) {
-                const double vd_raw = voltage_at_nl(schur_x_N, d.anode) - voltage_at_nl(schur_x_N, d.cathode);
+                const double vd_raw = rd_x(d.nl_a) - rd_x(d.nl_k);
                 bool lim = false;
                 const double vd_lim = limit_pn_voltage(vd_raw, d.v_prev, d.v_te, d.v_crit, lim);
                 any_limited = any_limited || lim;
@@ -874,8 +1060,7 @@ struct CircuitSolver::Impl {
             }
 
             for (auto& oa : opamps) {
-                const double vd_raw = std::clamp(
-                    voltage_at_nl(schur_x_N, oa.in_pos) - voltage_at_nl(schur_x_N, oa.in_neg), -50.0, 50.0);
+                const double vd_raw = std::clamp(rd_x(oa.nl_pos) - rd_x(oa.nl_neg), -50.0, 50.0);
                 const double v_lin = std::max(1.0e-5, oa.rail_voltage / std::max(1.0, oa.open_loop_gain));
                 double vd_next = vd_raw;
                 const double diff = vd_raw - oa.vd_prev;
@@ -896,8 +1081,8 @@ struct CircuitSolver::Impl {
             }
 
             for (auto& q : bjts) {
-                const double vbe_raw = q.polarity_sign * (voltage_at_nl(schur_x_N, q.b) - voltage_at_nl(schur_x_N, q.e));
-                const double vbc_raw = q.polarity_sign * (voltage_at_nl(schur_x_N, q.b) - voltage_at_nl(schur_x_N, q.c));
+                const double vbe_raw = q.polarity_sign * (rd_x(q.nl_b) - rd_x(q.nl_e));
+                const double vbc_raw = q.polarity_sign * (rd_x(q.nl_b) - rd_x(q.nl_c));
                 bool lim1 = false, lim2 = false;
                 const double vbe_lim = limit_pn_voltage(vbe_raw, q.vbe_prev, q.v_te, q.v_crit, lim1);
                 const double vbc_lim = limit_pn_voltage(vbc_raw, q.vbc_prev, q.v_te, q.v_crit, lim2);
@@ -909,8 +1094,8 @@ struct CircuitSolver::Impl {
             }
 
             for (auto& q : jfets) {
-                const double vgs_raw = std::clamp(voltage_at_nl(schur_x_N, q.g) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
-                const double vds_raw = std::clamp(voltage_at_nl(schur_x_N, q.d) - voltage_at_nl(schur_x_N, q.s), -50.0, 50.0);
+                const double vgs_raw = std::clamp(rd_x(q.nl_g) - rd_x(q.nl_s), -50.0, 50.0);
+                const double vds_raw = std::clamp(rd_x(q.nl_d) - rd_x(q.nl_s), -50.0, 50.0);
                 bool lim = false;
                 const double vgs_lim = limit_pn_voltage(vgs_raw, q.vgs_prev, kThermalVoltage, 0.7, lim);
                 any_limited = any_limited || lim;
@@ -921,8 +1106,8 @@ struct CircuitSolver::Impl {
             }
 
             for (auto& t : triodes) {
-                const double vgk_raw = std::clamp(voltage_at_nl(schur_x_N, t.g) - voltage_at_nl(schur_x_N, t.k), -100.0, 50.0);
-                const double vpk_raw = std::clamp(voltage_at_nl(schur_x_N, t.p) - voltage_at_nl(schur_x_N, t.k), -50.0, 600.0);
+                const double vgk_raw = std::clamp(rd_x(t.nl_g) - rd_x(t.nl_k), -100.0, 50.0);
+                const double vpk_raw = std::clamp(rd_x(t.nl_p) - rd_x(t.nl_k), -50.0, 600.0);
                 bool lim = false;
                 const double vgk_lim = limit_pn_voltage(vgk_raw, t.vgk_prev, 0.08, 0.5, lim);
                 any_limited = any_limited || lim;
@@ -932,7 +1117,11 @@ struct CircuitSolver::Impl {
                 t.vpk_prev = vpk_raw;
             }
 
-            const double max_node_delta = (schur_x_N - schur_prev_x_N).lpNorm<Eigen::Infinity>();
+            prev_any_limited = any_limited;
+            double max_node_delta = 0.0;
+            for (Eigen::Index r = 0; r < nN; ++r) {
+                max_node_delta = std::max(max_node_delta, std::fabs(schur_x_N(r) - schur_prev_x_N(r)));
+            }
             if (!any_limited &&
                 max_node_delta < kNewtonVoltageTol &&
                 max_dev_delta < kNewtonVoltageTol) {
@@ -1073,7 +1262,10 @@ struct CircuitSolver::Impl {
                 t.vpk_prev = vpk_raw;
             }
 
-            const double max_node_delta = (solution - prev_solution).lpNorm<Eigen::Infinity>();
+            double max_node_delta = 0.0;
+            for (Eigen::Index r = 0; r < solution.size(); ++r) {
+                max_node_delta = std::max(max_node_delta, std::fabs(solution(r) - prev_solution(r)));
+            }
             if (!any_limited &&
                 max_node_delta < kNewtonVoltageTol &&
                 max_dev_delta < kNewtonVoltageTol) {
@@ -1230,6 +1422,7 @@ bool CircuitSolver::build(
                 .cathode = *cathode,
                 .is = is,
                 .v_te = v_te,
+                .inv_v_te = 1.0 / v_te,
                 .v_crit = v_crit,
                 .v_prev = 0.0,
             });
@@ -1305,6 +1498,7 @@ bool CircuitSolver::build(
                 .alpha_r = comp.bjt.beta_r / (comp.bjt.beta_r + 1.0),
                 .is = is,
                 .v_te = v_te,
+                .inv_v_te = 1.0 / v_te,
                 .v_crit = v_crit,
                 .vbe_prev = 0.0,
                 .vbc_prev = 0.0,
@@ -1349,6 +1543,9 @@ bool CircuitSolver::build(
                 .kp = comp.triode.kp,
                 .kvb = comp.triode.kvb,
                 .vct = comp.triode.vct,
+                .inv_mu = 1.0 / std::max(1.0, comp.triode.mu),
+                .inv_kp = 1.0 / std::max(1.0e-3, comp.triode.kp),
+                .scale_kg1 = 2.0 / std::max(1.0, comp.triode.kg1),
                 .vgk_prev = 0.0,
                 .vpk_prev = 0.0,
             });
@@ -1394,6 +1591,8 @@ bool CircuitSolver::build(
         return false;
     }
 
+    impl_->linear_lu = Eigen::PartialPivLU<Eigen::MatrixXd>(sz);
+    impl_->nr_lu = Eigen::PartialPivLU<Eigen::MatrixXd>(sz);
     impl_->linear_lu.compute(impl_->linear_matrix);
     impl_->nr_lu.compute(impl_->jacobian_matrix);
     impl_->init_schur_partition();

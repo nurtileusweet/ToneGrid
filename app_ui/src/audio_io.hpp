@@ -26,6 +26,10 @@ struct AudioStreamStatus {
     std::uint32_t playback_channels = 0;
     std::uint32_t buffer_frames = 0;
     std::uint64_t callback_count = 0;
+    float cpu_load_percent = 0.0f;
+    float peak_cpu_percent = 0.0f;
+    std::uint32_t xrun_count = 0;
+    float round_trip_latency_ms = 0.0f;
     std::string backend_name = "WASAPI";
     std::string last_error;
 };
@@ -61,6 +65,7 @@ public:
         std::uint32_t buffer_frames,
         bool exclusive_mode);
     void stop();
+    void clear_telemetry() noexcept;
 
     [[nodiscard]] AudioStreamStatus status() const;
 

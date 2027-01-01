@@ -21,7 +21,7 @@ else()
     FetchContent_Declare(
         nam_core_repo
         GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
-        GIT_SHALLOW TRUE
+        GIT_TAG 98e6836298529c130241c3a54fc990a2c841f3ec
     )
     FetchContent_MakeAvailable(nam_core_repo)
     set(NAM_DIR "${nam_core_repo_SOURCE_DIR}")
@@ -35,7 +35,7 @@ else()
     FetchContent_Declare(
         fftconvolver_repo
         GIT_REPOSITORY https://github.com/HiFi-LoFi/FFTConvolver.git
-        GIT_SHALLOW TRUE
+        GIT_TAG f2cdeb04c42141d2caec19ca4f137398b2a76b85
     )
     FetchContent_MakeAvailable(fftconvolver_repo)
     set(FFTCONVOLVER_DIR "${fftconvolver_repo_SOURCE_DIR}")
@@ -88,7 +88,7 @@ else()
     target_compile_options(fft_convolver PRIVATE -w "$<$<CONFIG:RELEASE>:-O3>")
 endif()
 
-add_library(core_dsp STATIC
+set(CORE_DSP_SOURCES
     src/di_library.cpp
     src/di_player.cpp
     src/engine.cpp
@@ -101,6 +101,8 @@ add_library(core_dsp STATIC
     src/spice/netlist.cpp
     src/spice/spice_processor.cpp
 )
+
+add_library(core_dsp STATIC ${CORE_DSP_SOURCES})
 
 add_library(tonegrid::core_dsp ALIAS core_dsp)
 
@@ -175,4 +177,37 @@ if(BUILD_TESTING)
         target_compile_options(spice_mna_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME spice_mna_tests COMMAND spice_mna_tests)
+
+    # Dedicated Real-Time Zero-Malloc (EIGEN_RUNTIME_NO_MALLOC + operator new trap),
+    # Windowed-Sinc IR fidelity, JSON Fuzzer, and 26-preset 48 kHz / 64-sample CPU Benchmark.
+    add_executable(spice_rt_safety_tests
+        tests/rt_safety_and_bench_tests.cpp
+        ${CORE_DSP_SOURCES}
+    )
+    target_include_directories(spice_rt_safety_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(spice_rt_safety_tests PRIVATE
+        $<LINK_LIBRARY:WHOLE_ARCHIVE,nam_core>
+        fft_convolver
+    )
+    target_compile_features(spice_rt_safety_tests PRIVATE cxx_std_20)
+    target_compile_definitions(spice_rt_safety_tests PRIVATE
+        EIGEN_RUNTIME_NO_MALLOC
+        TONEGRID_CIRCUITS_DIR="${CMAKE_SOURCE_DIR}/assets/circuits"
+    )
+    if(MSVC)
+        target_compile_options(spice_rt_safety_tests PRIVATE
+            /W4 /permissive-
+            "$<$<CONFIG:RELEASE>:/O2>"
+            "/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/eigen_rt_assert.hpp"
+        )
+    else()
+        target_compile_options(spice_rt_safety_tests PRIVATE
+            -Wall -Wextra -Wpedantic
+            "$<$<CONFIG:RELEASE>:-O3>"
+            -include "${CMAKE_CURRENT_SOURCE_DIR}/tests/eigen_rt_assert.hpp"
+        )
+    endif()
+    add_test(NAME spice_rt_safety_tests COMMAND spice_rt_safety_tests)
 endif()

@@ -3,9 +3,30 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
+#include <pmmintrin.h>
+#include <xmmintrin.h>
+#endif
+
 namespace tonegrid::dsp {
 
 namespace {
+
+// RAII guard enabling Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) on the audio callback thread
+// so IIR filters, oversamplers, NAM neural layers, and FFT tails never trigger x86 subnormal CPU spikes.
+struct ScopedDenormalDisabler {
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
+    unsigned int prev_csr = 0;
+    ScopedDenormalDisabler() noexcept : prev_csr(_MM_GET_CSR()) {
+        _MM_SET_CSR(prev_csr | 0x8040U);
+    }
+    ~ScopedDenormalDisabler() noexcept {
+        _MM_SET_CSR(prev_csr);
+    }
+#else
+    ScopedDenormalDisabler() noexcept = default;
+#endif
+};
 
 [[nodiscard]] inline float db_to_linear(float db) noexcept {
     return std::pow(10.0f, db * 0.05f);
@@ -69,6 +90,18 @@ void Engine::prepare(const EngineConfig& config) {
     for (std::size_t s = 0; s < kMaxSpiceSlots; ++s) {
         spice_slot_wet_blend_[s] = spice_slot_bypass(s) ? 0.0f : 1.0f;
         spice_slots_[s].prepare(config_.sample_rate);
+    }
+    constexpr float kInitInterStagePad = 0.39810717f; // -8 dB
+    for (std::size_t s = 0; s < kMaxSpiceSlots; ++s) {
+        const bool self_active = !spice_slot_bypass(s) && spice_slots_[s].is_loaded_rt();
+        bool downstream_active = false;
+        for (std::size_t k = s + 1; k < kMaxSpiceSlots; ++k) {
+            if (!spice_slot_bypass(k) && spice_slots_[k].is_loaded_rt()) {
+                downstream_active = true;
+                break;
+            }
+        }
+        spice_slot_pad_gain_[s] = (self_active && downstream_active) ? kInitInterStagePad : 1.0f;
     }
     nam_wet_blend_ = nam_bypass() ? 0.0f : 1.0f;
     ir_wet_blend_ = ir_bypass() ? 0.0f : 1.0f;
@@ -235,6 +268,8 @@ void Engine::process_duplex(
         return;
     }
 
+    const ScopedDenormalDisabler denormal_guard{};
+
     const bool monitor_enabled = bypass_monitoring_.load(std::memory_order_relaxed);
     const auto channel_mode = static_cast<InputChannelMode>(
         input_channel_mode_.load(std::memory_order_relaxed));
@@ -309,26 +344,27 @@ void Engine::process_duplex(
                 std::copy_n(mono_work_buffer_.data(), chunk, dry_scratch_buffer_.data());
             }
 
-            // Count active (loaded & unbypassed) SPICE slots so we can apply clean
-            // inter-stage headroom padding (-8 dB) between cascaded pedals without
-            // affecting single-pedal gain staging.
-            std::size_t active_slots_remaining = 0;
-            for (std::size_t s = 0; s < kMaxSpiceSlots; ++s) {
-                const bool s_byp = spice_slot_bypass_[s].load(std::memory_order_relaxed);
-                if (!s_byp && spice_slots_[s].is_loaded_rt()) {
-                    ++active_slots_remaining;
-                }
-            }
-
             constexpr float kInterStagePad = 0.39810717f; // -8 dB between cascaded SPICE pedals
 
+            // Pre-fetch per-slot active target state so inter-stage padding stays consistent
+            // and smoothly ramped even while any slot is mid-crossfade.
+            std::array<float, kMaxSpiceSlots> slot_target_wet{};
+            std::array<bool, kMaxSpiceSlots> slot_loaded{};
             for (std::size_t s = 0; s < kMaxSpiceSlots; ++s) {
-                const float target_slot_wet =
-                    spice_slot_bypass_[s].load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+                slot_loaded[s] = spice_slots_[s].is_loaded_rt();
+                slot_target_wet[s] =
+                    (slot_loaded[s] && !spice_slot_bypass_[s].load(std::memory_order_relaxed))
+                        ? 1.0f
+                        : 0.0f;
+            }
+
+            for (std::size_t s = 0; s < kMaxSpiceSlots; ++s) {
+                const float target_slot_wet = slot_target_wet[s];
                 const bool slot_bypassed = (spice_slot_wet_blend_[s] <= 0.0f && target_slot_wet <= 0.0f);
-                if (slot_bypassed || !spice_slots_[s].is_loaded_rt()) {
+                if (slot_bypassed || !slot_loaded[s]) {
                     spice_slots_[s].advance_epoch_bypassed(mono_work_buffer_[chunk - 1]);
-                    spice_slot_wet_blend_[s] = target_slot_wet;
+                    spice_slot_wet_blend_[s] = 0.0f;
+                    spice_slot_pad_gain_[s] = 1.0f;
                 } else {
                     const bool need_slot_xfade =
                         (spice_slot_wet_blend_[s] < 1.0f || target_slot_wet < 1.0f);
@@ -350,12 +386,28 @@ void Engine::process_duplex(
                                 slot_dry_buffer_[i] * (1.0f - w) + mono_work_buffer_[i] * w;
                         }
                     }
-                    if (active_slots_remaining > 0) {
-                        --active_slots_remaining;
+
+                    // Determine if any downstream pedal (k > s) is active so we pad (-8 dB) smoothly.
+                    bool has_downstream = false;
+                    for (std::size_t k = s + 1; k < kMaxSpiceSlots; ++k) {
+                        if (slot_target_wet[k] > 0.0f) {
+                            has_downstream = true;
+                            break;
+                        }
                     }
-                    if (active_slots_remaining > 0 && target_slot_wet > 0.0f) {
+                    const float target_pad =
+                        (target_slot_wet > 0.0f && has_downstream) ? kInterStagePad : 1.0f;
+                    if (spice_slot_pad_gain_[s] != 1.0f || target_pad != 1.0f) {
+                        const float pad_step = bypass_blend_step * (1.0f - kInterStagePad);
                         for (std::uint32_t i = 0; i < chunk; ++i) {
-                            mono_work_buffer_[i] *= kInterStagePad;
+                            if (spice_slot_pad_gain_[s] < target_pad) {
+                                spice_slot_pad_gain_[s] =
+                                    std::min(target_pad, spice_slot_pad_gain_[s] + pad_step);
+                            } else if (spice_slot_pad_gain_[s] > target_pad) {
+                                spice_slot_pad_gain_[s] =
+                                    std::max(target_pad, spice_slot_pad_gain_[s] - pad_step);
+                            }
+                            mono_work_buffer_[i] *= spice_slot_pad_gain_[s];
                         }
                     }
                 }

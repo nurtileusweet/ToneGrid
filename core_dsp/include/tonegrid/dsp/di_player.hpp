@@ -100,6 +100,9 @@ private:
     const DiClip* block_ref_clip_ = nullptr;
     const DiClip* last_clip_ = nullptr;
     double playhead_ = 0.0;
+    bool block_playing_ = false;
+    bool block_looping_ = true;
+    double block_ref_rate_ratio_ = 1.0;
 };
 
 } // namespace tonegrid::dsp

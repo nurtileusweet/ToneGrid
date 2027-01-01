@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 
@@ -55,9 +56,13 @@ private:
     std::array<float, kFftSize> reference_ring_{};
     std::atomic<std::uint32_t> write_index_{0};
 
-    // UI-thread smoothing state
+    // UI-thread smoothing state & pre-allocated zero-malloc FFT tables
     std::array<float, kNumLogBins> smoothed_circuit_db_{};
     std::array<float, kNumLogBins> smoothed_reference_db_{};
+    std::array<float, kNumLogBins> cached_freqs_hz_{};
+    std::array<double, kFftSize> hann_window_{};
+    std::array<std::uint16_t, kFftSize> bit_rev_{};
+    std::array<std::complex<double>, kFftSize> fft_workspace_{};
     bool initialized_smoothing_ = false;
 };
 

@@ -8,6 +8,8 @@
 #include <thread>
 #include <vector>
 
+#include "llm_http_client.hpp"
+
 namespace tonegrid::ui {
 
 struct ImageImportResult {
@@ -38,11 +40,13 @@ public:
         const std::string& model_name,
         const std::string& api_key);
 
+    void cancel() noexcept;
     [[nodiscard]] bool is_busy() const noexcept { return busy_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::optional<ImageImportResult> take_result();
 
 private:
     std::atomic<bool> busy_{false};
+    LlmHttpCancelToken cancel_token_{};
     std::mutex result_mutex_;
     std::optional<ImageImportResult> latest_result_;
     std::thread worker_;

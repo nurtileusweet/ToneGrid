@@ -25,10 +25,10 @@ inline constexpr ImU32 kDanger        = IM_COL32(239, 68, 68, 255);
 } // namespace colors
 
 // Loads Inter + JetBrains Mono from assets/fonts if available, falling back cleanly
-// to Windows Segoe UI + Segoe UI Semibold + Consolas (with Cyrillic glyph coverage).
-ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir = nullptr);
+// to Windows Segoe UI + Segoe UI Semibold + Cascadia Mono / Consolas (with Cyrillic & HiDPI scale).
+ThemeFonts load_tone3000_fonts(ImGuiIO& io, const char* assets_dir = nullptr, float dpi_scale = 1.0f);
 
-// Applies the studio-dark TONE3000 visual theme to ImGui.
-void apply_tone3000_theme();
+// Applies the studio-dark TONE3000 visual theme to ImGui scaled to the monitor's DPI.
+void apply_tone3000_theme(float dpi_scale = 1.0f);
 
 } // namespace tonegrid::ui

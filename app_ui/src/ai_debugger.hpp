@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 
+#include "llm_http_client.hpp"
 #include "tonegrid/dsp/spectrum_analyzer.hpp"
 #include "tonegrid/dsp/spice/netlist.hpp"
 
@@ -51,11 +52,13 @@ public:
         const std::string& model_name,
         const std::string& api_key);
 
+    void cancel() noexcept;
     [[nodiscard]] bool is_busy() const noexcept { return busy_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::optional<AiDebugResult> take_result();
 
 private:
     std::atomic<bool> busy_{false};
+    LlmHttpCancelToken cancel_token_{};
     std::mutex result_mutex_;
     std::optional<AiDebugResult> latest_result_;
     std::thread worker_;

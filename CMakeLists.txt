@@ -1,13 +1,19 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(ToneGrid
-    VERSION 0.1.0
+    VERSION 1.3.0
     LANGUAGES CXX
 )
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Link MSVC runtime statically (/MT in Release, /MTd in Debug) so ToneGrid.exe runs
+# out-of-the-box on a fresh Windows 10/11 install without VC++ Redistributable DLLs.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # Export compile_commands.json for tooling
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)

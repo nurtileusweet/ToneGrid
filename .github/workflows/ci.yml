@@ -1,0 +1,45 @@
+name: CI (Build & Test Windows)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch Pinned Third-Party Dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path third_party | Out-Null
+          git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git third_party/eigen
+
+          git init third_party/NeuralAmpModelerCore
+          git -C third_party/NeuralAmpModelerCore remote add origin https://github.com/sdatkinson/NeuralAmpModelerCore.git
+          git -C third_party/NeuralAmpModelerCore fetch --depth 1 origin 98e6836298529c130241c3a54fc990a2c841f3ec
+          git -C third_party/NeuralAmpModelerCore checkout FETCH_HEAD
+          git -C third_party/NeuralAmpModelerCore submodule update --init --recursive --depth 1
+
+          git init third_party/FFTConvolver
+          git -C third_party/FFTConvolver remote add origin https://github.com/HiFi-LoFi/FFTConvolver.git
+          git -C third_party/FFTConvolver fetch --depth 1 origin f2cdeb04c42141d2caec19ca4f137398b2a76b85
+          git -C third_party/FFTConvolver checkout FETCH_HEAD
+
+          git clone --depth 1 --branch v1.91.9 https://github.com/ocornut/imgui.git third_party/imgui
+          git clone --depth 1 --branch 0.11.21 https://github.com/mackron/miniaudio.git third_party/miniaudio
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure, Build & Run All Tests (Release /MT)
+        shell: cmd
+        run: cmake --preset windows-release && cmake --build --preset windows-release && ctest --test-dir build\release -V --output-on-failure

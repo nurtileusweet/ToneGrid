@@ -76,8 +76,7 @@ struct LinearMnaSolver::Impl {
     Eigen::VectorXd solution;
 
     bool assemble_and_factorize(std::string* out_error) {
-        mna_matrix.setZero(static_cast<Eigen::Index>(system_size),
-                           static_cast<Eigen::Index>(system_size));
+        mna_matrix.setZero();
 
         // 1. Gmin stabilizer on all non-ground nodes
         for (std::size_t i = 0; i < non_ground_nodes; ++i) {
@@ -105,19 +104,34 @@ struct LinearMnaSolver::Impl {
         mna_matrix(in_idx, src_idx) = 1.0;
         mna_matrix(src_idx, in_idx) = 1.0;
 
-        // Validate matrix invertibility before caching PartialPivLU
-        const Eigen::FullPivLU<Eigen::MatrixXd> check_lu(mna_matrix);
-        if (!check_lu.isInvertible()) {
-            ready = false;
-            if (out_error != nullptr) {
+        // Validate matrix invertibility during initial build(); on real-time pot updates
+        // (out_error == nullptr), check PartialPivLU diagonal pivots in-place with zero heap allocations.
+        if (out_error != nullptr) {
+            const auto sz = static_cast<Eigen::Index>(system_size);
+            lu = Eigen::PartialPivLU<Eigen::MatrixXd>(sz);
+            rhs.setZero(sz);
+            solution.setZero(sz);
+
+            const Eigen::FullPivLU<Eigen::MatrixXd> check_lu(mna_matrix);
+            if (!check_lu.isInvertible()) {
+                ready = false;
                 *out_error = "MNA matrix is singular (check circuit connectivity / short circuits).";
+                return false;
             }
-            return false;
         }
 
         lu.compute(mna_matrix);
-        rhs.setZero(static_cast<Eigen::Index>(system_size));
-        solution.setZero(static_cast<Eigen::Index>(system_size));
+        const auto& lu_mat = lu.matrixLU();
+        for (Eigen::Index i = 0; i < lu_mat.rows(); ++i) {
+            const double diag = lu_mat(i, i);
+            if (!std::isfinite(diag) || std::fabs(diag) < 1.0e-18) {
+                ready = false;
+                if (out_error != nullptr) {
+                    *out_error = "MNA matrix is singular (zero pivot).";
+                }
+                return false;
+            }
+        }
         ready = true;
         return true;
     }
@@ -187,6 +201,9 @@ bool LinearMnaSolver::build(const CircuitNetlist& netlist, std::string& out_erro
         case ComponentType::Capacitor:
         case ComponentType::Diode:
         case ComponentType::OpAmp:
+        case ComponentType::Bjt:
+        case ComponentType::Jfet:
+        case ComponentType::Triode:
             out_error = "LinearMnaSolver (Step 3.2) only supports resistive elements (R, Pot); "
                         "unsupported component '" + comp.id + "'.";
             return false;
@@ -197,6 +214,8 @@ bool LinearMnaSolver::build(const CircuitNetlist& netlist, std::string& out_erro
     impl_->system_size = n + 1; // N non-ground node voltages + 1 input voltage source branch current
     impl_->input_node = netlist.input_node;
     impl_->output_node = netlist.output_node;
+    const auto sz = static_cast<Eigen::Index>(impl_->system_size);
+    impl_->mna_matrix.setZero(sz, sz);
 
     return impl_->assemble_and_factorize(&out_error);
 }

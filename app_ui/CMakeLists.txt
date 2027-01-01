@@ -56,8 +56,22 @@ target_link_libraries(imgui
 add_library(miniaudio INTERFACE)
 target_include_directories(miniaudio SYSTEM INTERFACE ${MINIAUDIO_DIR})
 
+set(TONEGRID_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TONEGRID_GENERATED_DIR}")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tonegrid_version.hpp.in"
+    "${TONEGRID_GENERATED_DIR}/tonegrid_version.hpp"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tonegrid.rc.in"
+    "${TONEGRID_GENERATED_DIR}/tonegrid.rc"
+    @ONLY
+)
+
 add_executable(ToneGrid WIN32
     src/ai_debugger.cpp
+    src/app_platform.cpp
     src/asset_loader.cpp
     src/audio_io.cpp
     src/board_view.cpp
@@ -65,16 +79,18 @@ add_executable(ToneGrid WIN32
     src/component_catalog.cpp
     src/ic_database.cpp
     src/image_importer.cpp
+    src/llm_http_client.cpp
     src/main.cpp
     src/schematic_view.cpp
     src/spectrum_view.cpp
     src/theme.cpp
-    src/tonegrid.rc
+    "${TONEGRID_GENERATED_DIR}/tonegrid.rc"
     src/widgets.cpp
 )
 
 target_include_directories(ToneGrid PRIVATE
     ${TONEGRID_NLOHMANN_DIR}
+    "${TONEGRID_GENERATED_DIR}"
 )
 
 target_compile_features(ToneGrid PRIVATE cxx_std_20)
@@ -96,7 +112,9 @@ target_link_libraries(ToneGrid
         d3d11
         dxgi
         ole32
+        shell32
         comdlg32
+        crypt32
         winhttp
 )
 

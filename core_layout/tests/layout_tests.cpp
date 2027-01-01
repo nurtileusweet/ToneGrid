@@ -1,4 +1,5 @@
 #include <iostream>
+#include <random>
 
 #include "tonegrid/layout/auto_router.hpp"
 #include "tonegrid/layout/board.hpp"
@@ -302,6 +303,53 @@ int main() {
         if (res_short.valid || res_short.short_circuits.empty()) {
             std::cerr << "FAIL: extract_physical_nets missed terminal short circuit\n";
             return 1;
+        }
+    }
+
+    // 9. Malformed & Fuzz .psim JSON deserialization resilience (corrupted user / LLM outputs)
+    {
+        const char* bad_psims[] = {
+            "",
+            "null",
+            "[]",
+            "{broken",
+            R"({"format_version": 999})",
+            R"({"format_version": 2, "meta": null, "components": "not_an_array"})",
+            R"({"format_version": 2, "components": [{"id": 123, "type": [], "pins": null}]})",
+            R"({"format_version": 2, "components": [{"id": "R1", "type": "R", "value": "-10k", "pins": {"a": "in", "b": "0"}}]})",
+        };
+        for (const char* raw : bad_psims) {
+            PsimProject p;
+            std::string err;
+            std::vector<std::string> warns;
+            (void)deserialize_psim_json(raw, p, err, &warns);
+        }
+
+        PsimProject seed_proj;
+        seed_proj.meta.name = "FuzzPsim";
+        seed_proj.components = {
+            PsimComponent{.id = "R1", .type = "R", .label = "R1", .value = "10k", .pins = {{"a", "in"}, {"b", "out"}}},
+            PsimComponent{.id = "C1", .type = "C", .label = "C1", .value = "22nF", .pins = {{"a", "out"}, {"b", "0"}}},
+        };
+        const std::string seed_text = serialize_psim_json(seed_proj);
+        std::mt19937 rng(0x51A0F00DU);
+        for (int i = 0; i < 250; ++i) {
+            std::string mut = seed_text;
+            const int edits = 1 + static_cast<int>(rng() % 3);
+            for (int e = 0; e < edits && !mut.empty(); ++e) {
+                const std::size_t pos = rng() % mut.size();
+                if ((rng() & 1U) == 0U) {
+                    mut[pos] = static_cast<char>(rng() & 0xFF);
+                } else {
+                    mut.erase(pos, std::min<std::size_t>(mut.size() - pos, 1 + (rng() % 6)));
+                }
+            }
+            PsimProject parsed;
+            std::string err;
+            std::vector<std::string> warns;
+            if (deserialize_psim_json(mut, parsed, err, &warns)) {
+                (void)psim_to_spice_json(parsed);
+            }
         }
     }
 

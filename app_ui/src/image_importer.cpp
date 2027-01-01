@@ -1,8 +1,5 @@
 #include "image_importer.hpp"
 
-#include <windows.h>
-#include <winhttp.h>
-
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -14,15 +11,6 @@
 namespace tonegrid::ui {
 
 namespace {
-
-std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
 
 std::string base64_encode(const std::vector<unsigned char>& bytes) {
     static constexpr char kTable[] =
@@ -68,44 +56,15 @@ std::string infer_mime_type(const std::filesystem::path& path) {
     return "image/png";
 }
 
-bool call_vision_llm_winhttp(
+std::string build_vision_json_payload(
     const std::string& endpoint_url,
     const std::string& model_name,
-    const std::string& api_key,
     const std::string& prompt,
     const std::string& mime_type,
-    const std::string& image_b64,
-    std::string& out_reply_text,
-    std::string& out_error) {
+    const std::string& image_b64) {
     using nlohmann::json;
-
-    out_reply_text.clear();
-    out_error.clear();
-
-    const bool is_gemini = (endpoint_url.find("generativelanguage.googleapis.com") != std::string::npos);
-    std::string full_url = endpoint_url;
-    if (is_gemini && full_url.find("key=") == std::string::npos) {
-        full_url += (full_url.find('?') == std::string::npos ? "?key=" : "&key=") + api_key;
-    }
-
-    const std::wstring wurl = utf8_to_wide(full_url);
-    URL_COMPONENTSW uc{};
-    uc.dwStructSize = sizeof(uc);
-    wchar_t host[256] = {};
-    wchar_t path[1024] = {};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 1024;
-
-    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
-        out_error = "Invalid Vision LLM endpoint URL.";
-        return false;
-    }
-
-    json req_body;
-    if (is_gemini) {
-        req_body = {
+    if (is_gemini_endpoint(endpoint_url)) {
+        const json req_body = {
             {"contents", {{
                 {"parts", {
                     {{"text", prompt}},
@@ -117,137 +76,34 @@ bool call_vision_llm_winhttp(
                 {"temperature", 0.1}
             }}
         };
-    } else {
-        const std::string data_uri = "data:" + mime_type + ";base64," + image_b64;
-        req_body = {
-            {"model", model_name},
-            {"temperature", 0.1},
-            {"messages", {
-                {{"role", "system"}, {"content", "You are an analog guitar pedal schematic OCR and netlist extractor. Output strictly valid JSON only."}},
-                {{"role", "user"}, {"content", {
-                    {{"type", "text"}, {"text", prompt}},
-                    {{"type", "image_url"}, {"image_url", {{"url", data_uri}}}}
-                }}}
-            }}
-        };
+        return req_body.dump();
     }
-
-    const std::string payload = req_body.dump();
-
-    HINTERNET hSession = WinHttpOpen(
-        L"ToneGrid-Vision-Importer/2.0",
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0);
-    if (!hSession) {
-        out_error = "WinHttpOpen failed.";
-        return false;
-    }
-
-    // Generous 60s timeout for vision model inference
-    WinHttpSetTimeouts(hSession, 15000, 15000, 30000, 60000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        out_error = "WinHttpConnect failed (check network connectivity).";
-        return false;
-    }
-
-    const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(
-        hConnect, L"POST", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        out_error = "WinHttpOpenRequest failed.";
-        return false;
-    }
-
-    std::wstring headers = L"Content-Type: application/json\r\n";
-    if (!is_gemini) {
-        headers += L"Authorization: Bearer " + utf8_to_wide(api_key) + L"\r\n";
-    }
-
-    const BOOL sent = WinHttpSendRequest(
-        hRequest,
-        headers.c_str(),
-        static_cast<DWORD>(headers.size()),
-        const_cast<char*>(payload.data()),
-        static_cast<DWORD>(payload.size()),
-        static_cast<DWORD>(payload.size()),
-        0);
-
-    if (!sent || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        out_error = "Vision API HTTP request failed (offline or endpoint unreachable).";
-        return false;
-    }
-
-    DWORD status_code = 0;
-    DWORD status_sz = sizeof(status_code);
-    WinHttpQueryHeaders(
-        hRequest,
-        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX,
-        &status_code,
-        &status_sz,
-        WINHTTP_NO_HEADER_INDEX);
-
-    std::string response_body;
-    DWORD avail = 0;
-    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-        std::vector<char> buf(avail);
-        DWORD read = 0;
-        if (WinHttpReadData(hRequest, buf.data(), avail, &read) && read > 0) {
-            response_body.append(buf.data(), read);
-        }
-    }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
-    if (status_code < 200 || status_code >= 300) {
-        out_error = "Vision API returned HTTP " + std::to_string(status_code) + ": " +
-                    response_body.substr(0, 240);
-        return false;
-    }
-
-    try {
-        const json resp = json::parse(response_body);
-        if (is_gemini && resp.contains("candidates") && resp["candidates"].is_array() && !resp["candidates"].empty()) {
-            const auto& parts = resp["candidates"][0]["content"]["parts"];
-            if (parts.is_array() && !parts.empty() && parts[0].contains("text")) {
-                out_reply_text = parts[0]["text"].get<std::string>();
-                return true;
-            }
-        }
-        if (resp.contains("choices") && resp["choices"].is_array() && !resp["choices"].empty()) {
-            const auto& msg = resp["choices"][0]["message"];
-            if (msg.contains("content") && msg["content"].is_string()) {
-                out_reply_text = msg["content"].get<std::string>();
-                return true;
-            }
-        }
-    } catch (const std::exception& e) {
-        out_error = std::string("Failed to parse Vision API JSON envelope: ") + e.what();
-        return false;
-    }
-
-    out_error = "Vision API response contained no text output.";
-    return false;
+    const std::string data_uri = "data:" + mime_type + ";base64," + image_b64;
+    const json req_body = {
+        {"model", model_name},
+        {"temperature", 0.1},
+        {"messages", {
+            {{"role", "system"}, {"content", "You are an analog guitar pedal schematic OCR and netlist extractor. Output strictly valid JSON only."}},
+            {{"role", "user"}, {"content", {
+                {{"type", "text"}, {"text", prompt}},
+                {{"type", "image_url"}, {"image_url", {{"url", data_uri}}}}
+            }}}
+        }}
+    };
+    return req_body.dump();
 }
 
 } // namespace
 
 ImageSchematicImporter::~ImageSchematicImporter() {
+    cancel();
     if (worker_.joinable()) {
         worker_.join();
     }
+}
+
+void ImageSchematicImporter::cancel() noexcept {
+    cancel_token_.cancel();
 }
 
 std::string ImageSchematicImporter::build_vision_prompt() {
@@ -256,7 +112,7 @@ std::string ImageSchematicImporter::build_vision_prompt() {
         "Return ONLY raw JSON (no markdown fences, no commentary) following this exact schema:\n"
         "{\n"
         "  \"format_version\": 2,\n"
-        "  \"meta\": {\"name\": \"Pedal Name\", \"author\": \"AI Vision Import\", \"date\": \"2026-12-21\", \"supply_voltage\": 9.0, \"input_net\": \"in\", \"output_net\": \"out\"},\n"
+        "  \"meta\": {\"name\": \"Pedal Name\", \"author\": \"AI Vision Import\", \"date\": \"2027-01-01\", \"supply_voltage\": 9.0, \"input_net\": \"in\", \"output_net\": \"out\"},\n"
         "  \"components\": [\n"
         "    {\"id\": \"R1\", \"type\": \"R\", \"label\": \"R1\", \"value\": \"10k\", \"footprint\": \"AXIAL\", \"pins\": {\"a\": \"in\", \"b\": \"n1\"}},\n"
         "    {\"id\": \"C1\", \"type\": \"C\", \"label\": \"C1\", \"value\": \"47nF\", \"footprint\": \"FILM\", \"pins\": {\"a\": \"n1\", \"b\": \"0\"}},\n"
@@ -267,11 +123,11 @@ std::string ImageSchematicImporter::build_vision_prompt() {
         "  ]\n"
         "}\n"
         "Rules:\n"
-        "- Allowed component types: R, C, Pot, Diode, OpAmp, BJT, JFET.\n"
+        "- Allowed component types: R, C, Pot, Diode, OpAmp, BJT, JFET, Triode.\n"
         "- Use \"0\" for ground, \"in\" for guitar input, \"out\" for pedal output, \"vcc\" for +9V rail.\n"
         "- Use engineering values like \"4.7k\", \"47nF\", \"100uF\", \"1M\", \"220pF\".\n"
         "- Supported IC models: TL072, JRC4558, NE5532, LM741, LM308, LM386.\n"
-        "- Supported Diode models: 1N4148, LED, 1N34A. Supported JFET: J201, 2N5457.";
+        "- Supported Diode models: 1N4148, LED, 1N34A. Supported JFET: J201, 2N5457. Supported Triode: 12AX7, 12AU7.";
 }
 
 std::string ImageSchematicImporter::extract_json_object(const std::string& raw_text) {
@@ -294,6 +150,7 @@ void ImageSchematicImporter::start_import(
     if (worker_.joinable()) {
         worker_.join();
     }
+    cancel_token_.reset();
 
     worker_ = std::thread([this, image_path, endpoint_url, model_name, api_key]() {
         ImageImportResult res{};
@@ -319,10 +176,17 @@ void ImageSchematicImporter::start_import(
                 } else {
                     const std::string b64 = base64_encode(bytes);
                     const std::string mime = infer_mime_type(image_path);
+                    LlmHttpRequest req{};
+                    req.endpoint_url = endpoint_url;
+                    req.api_key = api_key;
+                    req.json_payload =
+                        build_vision_json_payload(endpoint_url, model_name, build_vision_prompt(), mime, b64);
+                    req.user_agent = L"ToneGrid-Vision-Importer/1.3";
+                    req.receive_timeout_ms = 60000;
+
                     std::string reply_text;
                     std::string http_err;
-                    if (!call_vision_llm_winhttp(
-                            endpoint_url, model_name, api_key, build_vision_prompt(), mime, b64, reply_text, http_err)) {
+                    if (!post_llm_json_winhttp(req, &cancel_token_, reply_text, http_err)) {
                         res.ok = false;
                         res.error = http_err;
                     } else {
@@ -341,7 +205,7 @@ void ImageSchematicImporter::start_import(
             }
         }
 
-        {
+        if (!cancel_token_.is_cancelled()) {
             std::lock_guard<std::mutex> lock(result_mutex_);
             latest_result_ = std::move(res);
         }

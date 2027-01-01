@@ -1,203 +1,50 @@
 #include "ai_debugger.hpp"
 
-#include <windows.h>
-#include <winhttp.h>
-
 #include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <vector>
 
+#include "json.hpp"
+
 namespace tonegrid::ui {
 
 namespace {
 
-std::string json_escape(const std::string& in) {
-    std::string out;
-    out.reserve(in.size() + 32);
-    for (char c : in) {
-        switch (c) {
-        case '\"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) >= 0x20) {
-                out.push_back(c);
-            }
-            break;
-        }
-    }
-    return out;
-}
-
-std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
-// Extracts the first "text" or "content" JSON string value from a standard Gemini/OpenAI response.
-std::string extract_llm_reply_text(const std::string& raw_body) {
-    for (const char* key : {"\"text\":", "\"content\":"}) {
-        const std::size_t pos = raw_body.find(key);
-        if (pos == std::string::npos) continue;
-        std::size_t q0 = raw_body.find('\"', pos + std::strlen(key));
-        if (q0 == std::string::npos) continue;
-        ++q0;
-        std::string unescaped;
-        for (std::size_t i = q0; i < raw_body.size(); ++i) {
-            const char c = raw_body[i];
-            if (c == '\\' && i + 1 < raw_body.size()) {
-                const char nxt = raw_body[++i];
-                if (nxt == 'n') unescaped.push_back('\n');
-                else if (nxt == 't') unescaped.push_back('\t');
-                else if (nxt == 'r') {}
-                else unescaped.push_back(nxt);
-            } else if (c == '\"') {
-                return unescaped;
-            } else {
-                unescaped.push_back(c);
-            }
-        }
-    }
-    return raw_body;
-}
-
-bool call_llm_winhttp(
+std::string build_debugger_json_payload(
     const std::string& endpoint_url,
     const std::string& model_name,
-    const std::string& api_key,
-    const std::string& prompt,
-    std::string& out_reply,
-    std::string& out_error) {
-    out_reply.clear();
-    out_error.clear();
-
-    const bool is_gemini = (endpoint_url.find("generativelanguage.googleapis.com") != std::string::npos);
-    std::string full_url = endpoint_url;
-    if (is_gemini && full_url.find("key=") == std::string::npos) {
-        full_url += (full_url.find('?') == std::string::npos ? "?key=" : "&key=") + api_key;
+    const std::string& prompt) {
+    using nlohmann::json;
+    if (is_gemini_endpoint(endpoint_url)) {
+        const json body = {
+            {"contents", {{
+                {"parts", {{{"text", prompt}}}}
+            }}}
+        };
+        return body.dump();
     }
-
-    const std::wstring wurl = utf8_to_wide(full_url);
-    URL_COMPONENTSW uc{};
-    uc.dwStructSize = sizeof(uc);
-    wchar_t host[256] = {};
-    wchar_t path[1024] = {};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 1024;
-
-    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
-        out_error = "Invalid LLM endpoint URL.";
-        return false;
-    }
-
-    std::string payload;
-    if (is_gemini) {
-        payload = "{\"contents\":[{\"parts\":[{\"text\":\"" + json_escape(prompt) + "\"}]}]}";
-    } else {
-        payload = "{\"model\":\"" + json_escape(model_name) +
-                  "\",\"messages\":[{\"role\":\"system\",\"content\":\"You are a guitar pedal analog electronics engineer.\"},"
-                  "{\"role\":\"user\",\"content\":\"" + json_escape(prompt) + "\"}]}";
-    }
-
-    HINTERNET hSession = WinHttpOpen(
-        L"ToneGrid-AI-Debugger/1.0",
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0);
-    if (!hSession) {
-        out_error = "WinHttpOpen failed.";
-        return false;
-    }
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        out_error = "WinHttpConnect failed (check network connectivity).";
-        return false;
-    }
-
-    const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(
-        hConnect, L"POST", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        out_error = "WinHttpOpenRequest failed.";
-        return false;
-    }
-
-    std::wstring headers = L"Content-Type: application/json\r\n";
-    if (!is_gemini) {
-        headers += L"Authorization: Bearer " + utf8_to_wide(api_key) + L"\r\n";
-    }
-
-    const BOOL sent = WinHttpSendRequest(
-        hRequest,
-        headers.c_str(),
-        static_cast<DWORD>(headers.size()),
-        payload.data(),
-        static_cast<DWORD>(payload.size()),
-        static_cast<DWORD>(payload.size()),
-        0);
-
-    if (!sent || !WinHttpReceiveResponse(hRequest, nullptr)) {
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        out_error = "HTTP request failed (offline or endpoint unreachable).";
-        return false;
-    }
-
-    DWORD status_code = 0;
-    DWORD status_sz = sizeof(status_code);
-    WinHttpQueryHeaders(
-        hRequest,
-        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX,
-        &status_code,
-        &status_sz,
-        WINHTTP_NO_HEADER_INDEX);
-
-    std::string response_body;
-    DWORD avail = 0;
-    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-        std::vector<char> buf(avail);
-        DWORD read = 0;
-        if (WinHttpReadData(hRequest, buf.data(), avail, &read) && read > 0) {
-            response_body.append(buf.data(), read);
-        }
-    }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
-    if (status_code < 200 || status_code >= 300) {
-        out_error = "LLM API returned HTTP " + std::to_string(status_code) + ": " +
-                    response_body.substr(0, 240);
-        return false;
-    }
-
-    out_reply = extract_llm_reply_text(response_body);
-    return !out_reply.empty();
+    const json body = {
+        {"model", model_name},
+        {"messages", {
+            {{"role", "system"}, {"content", "You are a guitar pedal analog electronics engineer."}},
+            {{"role", "user"}, {"content", prompt}}
+        }}
+    };
+    return body.dump();
 }
 
 } // namespace
 
 AiCircuitDebugger::~AiCircuitDebugger() {
+    cancel();
     if (worker_.joinable()) {
         worker_.join();
     }
+}
+
+void AiCircuitDebugger::cancel() noexcept {
+    cancel_token_.cancel();
 }
 
 std::string AiCircuitDebugger::build_llm_prompt(
@@ -245,7 +92,6 @@ std::string AiCircuitDebugger::run_local_heuristic_analysis(
         return ss.str();
     }
 
-    // Collect key component IDs by type for concrete advice
     std::vector<std::string> caps;
     std::vector<std::string> resistors;
     std::vector<std::string> diodes;
@@ -327,6 +173,7 @@ void AiCircuitDebugger::start_analysis(
     if (worker_.joinable()) {
         worker_.join();
     }
+    cancel_token_.reset();
 
     const std::string prompt = build_llm_prompt(netlist, raw_json_netlist, spectrum);
     const std::string local_report = run_local_heuristic_analysis(netlist, spectrum);
@@ -337,9 +184,16 @@ void AiCircuitDebugger::start_analysis(
         res.ok = true;
 
         if (!api_key.empty() && !endpoint_url.empty()) {
+            LlmHttpRequest req{};
+            req.endpoint_url = endpoint_url;
+            req.api_key = api_key;
+            req.json_payload = build_debugger_json_payload(endpoint_url, model_name, prompt);
+            req.user_agent = L"ToneGrid-AI-Debugger/1.3";
+            req.receive_timeout_ms = 35000;
+
             std::string llm_reply;
             std::string llm_err;
-            if (call_llm_winhttp(endpoint_url, model_name, api_key, prompt, llm_reply, llm_err)) {
+            if (post_llm_json_winhttp(req, &cancel_token_, llm_reply, llm_err)) {
                 res.used_remote_llm = true;
                 res.analysis_text = "[Remote LLM Response]\n" + llm_reply + "\n\n" + local_report;
             } else {
@@ -352,7 +206,7 @@ void AiCircuitDebugger::start_analysis(
                                 "\nTip: Enter an LLM API key (or copy prompt) for full AI schematic rewrite advice.";
         }
 
-        {
+        if (!cancel_token_.is_cancelled()) {
             std::lock_guard<std::mutex> lock(result_mutex_);
             latest_result_ = std::move(res);
         }

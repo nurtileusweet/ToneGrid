@@ -19,9 +19,9 @@
 - **Real-Time Nonlinear SPICE Solver (`core_dsp`)**
   - Modified Nodal Analysis (MNA) with L-stable BDF2 integration, Shockley diodes (`1N4148`, `1N34A`, `LED`, `1N4001`), Ebers-Moll BJTs, Shichman-Hodges JFETs, Op-Amp macromodels (`TL072`, `JRC4558`, `NE5532`, `LM741`, `LM308`), and `LM386` power amp.
   - **Physical Vacuum Tube Triode Emulation** — Norman Koren model (`12AX7`, `12AU7`, `12AT7`, `6N2P`) with authentic grid-conduction compression, supporting both `250V B+` tube amp preamps and `12V` starved-plate boosters.
-  - Exact Schur-Complement reduction for 5–8× faster real-time Newton-Raphson convergence.
+  - Exact Schur-Complement reduction (`A_LL^-1` precompute + stack-resident small-matrix solver + diagonal-scaled KCL residual early-exit) and scoped `FTZ/DAZ` denormal protection.
   - Automatic 2× Polyphase IIR Half-Band oversampling for alias-free high-gain distortion.
-  - Zero heap allocations and zero mutex locks in the real-time audio callback.
+  - Enforced zero heap allocations (`EIGEN_RUNTIME_NO_MALLOC` + `operator new` trap) and zero mutex locks in the real-time audio callback.
 - **Interactive Schematic Editor (`Design` Tab)**
   - Opens directly into a readable IEEE schematic with **Graph Paper** and **Dark Blueprint** modes and automatic left-to-right signal-flow arrangement (`IN → stages → OUT`).
   - Full CAD controls: click, `Shift+Click`, marquee box-selection, `Ctrl+A`, multi-component drag, `R` rotate, `Del` delete, `Ctrl+C`/`Ctrl+V`/`Ctrl+D` copy/paste/duplicate, orthogonal `Wire` tool, and **64-step global `Ctrl+Z` / `Ctrl+Y` Undo/Redo**.
@@ -40,8 +40,11 @@
   - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`assets/circuits/user/`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
 - **4-Slot Serial SPICE Pedalboard Chain + Studio Noise Gate**
   - Chain up to 4 SPICE circuits in series (`Slot 1 → Slot 2 → Slot 3 → Slot 4 → NAM → IR → Noise Gate`) with lock-free hot-swapping, per-slot smooth bypass, automatic inter-stage level attenuation, and an end-of-chain hysteresis Noise Gate.
-- **Neural Amp Modeler (NAM), Cabinet IR, A/B FFT & AI Tools**
-  - Built-in `NeuralAmpModelerCore` with `-18 dBFS` loudness calibration, partitioned FFT IR convolution (`FFTConvolver`) with L2 normalization, 5-band real-time FFT A/B comparison, and optional Gemini/OpenAI circuit debugger & image-to-schematic importer.
+- **Neural Amp Modeler (NAM), Cabinet IR, Live Audio Telemetry, A/B FFT & AI Tools**
+  - Built-in `NeuralAmpModelerCore` with `-18 dBFS` loudness calibration, 64-tap Blackman-Harris Windowed-Sinc IR resampling + partitioned FFT convolution (`FFTConvolver`) with sample-rate-invariant L2 normalization, live callback CPU % / peak % / XRUN & round-trip latency telemetry, zero-malloc 5-band real-time FFT A/B comparison, and cancellable Gemini (`x-goog-api-key`) / OpenAI circuit debugger & image-to-schematic importer.
+- **Desktop Polish & Safe Persistence (`v1.3.0`)**
+  - Standalone static MSVC CRT (`/MT`) binary — runs on clean Windows 10/11 without VC++ Redistributable DLLs.
+  - Per-Monitor v2 HiDPI (`WM_DPICHANGED`) dynamic font & UI scaling, OS Drag & Drop (`.psim`, `.json`, `.nam`, `.wav`, schematic images), `%APPDATA%\ToneGrid` user presets & persistent settings (with Windows DPAPI encrypted API keys), unsaved-changes exit guard + crash autosave recovery, and rotating logs + crash minidumps in `%LOCALAPPDATA%\ToneGrid\logs`.
 
 ## Built-in Circuit Presets (26)
 
@@ -79,8 +82,22 @@ ToneGrid/
 ├── core_dsp/      # Pure C++20 DSP & SPICE MNA engine (zero UI/OS dependencies, WASM-ready)
 ├── core_layout/   # Breadboard/Stripboard models, 2D auto-router, DRC validator, .psim v2 I/O
 ├── app_ui/        # Windows desktop UI (Win32 + DirectX 11 + Dear ImGui + miniaudio WASAPI)
-└── assets/        # 26 built-in SPICE circuits, DIP-8 IC database, icons
+├── assets/        # 26 built-in SPICE circuits, DIP-8 IC database, icons
+└── examples/      # Sample .psim v2 full project files (schematic + layout)
 ```
+
+## System Requirements
+
+- **OS:** Windows 10 (version 1809+) or Windows 11 (x64) — zero external runtime DLLs required (`/MT` static build)
+- **GPU:** Any DirectX 11 compatible GPU (with automatic WARP software fallback)
+- **Audio:** Any WASAPI compatible audio interface or onboard soundcard (44.1 / 48 / 88.2 / 96 kHz)
+
+## `.psim` v2 Project Format
+
+ToneGrid `.psim` files are human-readable UTF-8 JSON documents combining:
+- `meta`: circuit name, author, date, `supply_voltage` (`9.0`, `12.0`, `18.0`, `250.0`), `input_net` (`"in"`), `output_net` (`"out"`).
+- `components`: parts (`R`, `C`, `Pot`, `Diode`, `OpAmp`, `BJT`, `JFET`, `Triode`) with engineering values (`"4.7k"`, `"47nF"`, `"100uF"`), device models (`TL072`, `LM308`, `LM386`, `1N4148`, `1N34A`, `LED`, `2N5088`, `J201`, `12AX7`), and pin-to-net bindings (`"0"` = ground, `"vcc"` = DC supply).
+- `layout`: optional saved Breadboard or Stripboard (`1590B`/`1590BB`) coordinates, track cuts, and jumpers.
 
 ## Building on Windows (MSVC + CMake)
 
@@ -104,4 +121,4 @@ The compiled binary will be at `build/release/app_ui/ToneGrid.exe`.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Third-party open-source attributions are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

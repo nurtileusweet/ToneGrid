@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <thread>
 
 #include "tonegrid/dsp/di_player.hpp"
+#include "tonegrid/dsp/engine.hpp"
 #include "tonegrid/dsp/ir_convolver.hpp"
 #include "tonegrid/dsp/nam_processor.hpp"
 #include "tonegrid/dsp/spice/spice_processor.hpp"
@@ -87,6 +89,7 @@ public:
     std::uint64_t request_ir_wav(std::wstring file_path, std::string display_name, double sample_rate);
 
     void invalidate_spice_requests() noexcept;
+    void invalidate_spice_slot(std::size_t slot_index) noexcept;
     void invalidate_nam_requests() noexcept;
     void invalidate_ir_requests() noexcept;
 
@@ -140,7 +143,7 @@ private:
 
     std::atomic<std::uint64_t> latest_di_gen_{0};
     std::atomic<std::uint64_t> latest_ref_gen_{0};
-    std::atomic<std::uint64_t> latest_spice_gen_{0};
+    std::array<std::atomic<std::uint64_t>, dsp::Engine::kMaxSpiceSlots> latest_spice_slot_gen_{};
     std::atomic<std::uint64_t> latest_nam_gen_{0};
     std::atomic<std::uint64_t> latest_ir_gen_{0};
 

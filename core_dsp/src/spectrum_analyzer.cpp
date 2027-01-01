@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
-#include <vector>
 
 namespace tonegrid::dsp {
 
@@ -12,15 +11,13 @@ namespace {
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr float kMinDb = -90.0f;
 
-// In-place iterative radix-2 Cooley-Tukey FFT.
-void fft_radix2(std::vector<std::complex<double>>& buf) {
-    const std::size_t n = buf.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
+// In-place iterative radix-2 Cooley-Tukey FFT on pre-allocated fixed array using precomputed bit-reversal.
+void fft_radix2_preallocated(
+    std::array<std::complex<double>, SpectrumAnalyzer::kFftSize>& buf,
+    const std::array<std::uint16_t, SpectrumAnalyzer::kFftSize>& bit_rev) noexcept {
+    constexpr std::size_t n = SpectrumAnalyzer::kFftSize;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t j = bit_rev[i];
         if (i < j) {
             std::swap(buf[i], buf[j]);
         }
@@ -46,24 +43,25 @@ void compute_log_magnitude_db(
     const std::array<float, SpectrumAnalyzer::kFftSize>& ring,
     std::uint32_t write_pos,
     double sample_rate,
+    const std::array<double, SpectrumAnalyzer::kFftSize>& hann_window,
+    const std::array<std::uint16_t, SpectrumAnalyzer::kFftSize>& bit_rev,
+    std::array<std::complex<double>, SpectrumAnalyzer::kFftSize>& fft_buf,
     const std::array<float, SpectrumAnalyzer::kNumLogBins>& freqs_hz,
     std::array<float, SpectrumAnalyzer::kNumLogBins>& out_db,
-    float& out_total_energy) {
+    float& out_total_energy) noexcept {
     constexpr std::size_t N = SpectrumAnalyzer::kFftSize;
-    std::vector<std::complex<double>> fft_buf(N);
 
     double energy = 0.0;
     const std::size_t start = static_cast<std::size_t>(write_pos) & (N - 1);
     for (std::size_t i = 0; i < N; ++i) {
-        const double s = static_cast<double>(ring[(start + i) & (N - 1)]);
+        const float raw = ring[(start + i) & (N - 1)];
+        const double s = std::isfinite(raw) ? static_cast<double>(raw) : 0.0;
         energy += s * s;
-        // Hann window
-        const double win = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(N - 1)));
-        fft_buf[i] = std::complex<double>(s * win, 0.0);
+        fft_buf[i] = std::complex<double>(s * hann_window[i], 0.0);
     }
     out_total_energy = static_cast<float>(energy / static_cast<double>(N));
 
-    fft_radix2(fft_buf);
+    fft_radix2_preallocated(fft_buf, bit_rev);
 
     const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
     const double bin_hz = sr / static_cast<double>(N);
@@ -99,6 +97,25 @@ void compute_log_magnitude_db(
 } // namespace
 
 SpectrumAnalyzer::SpectrumAnalyzer() {
+    for (std::size_t i = 0; i < kFftSize; ++i) {
+        hann_window_[i] =
+            0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(kFftSize - 1)));
+    }
+    bit_rev_[0] = 0;
+    for (std::size_t i = 1, j = 0; i < kFftSize; ++i) {
+        std::size_t bit = kFftSize >> 1;
+        for (; j & bit; bit >>= 1) {
+            j ^= bit;
+        }
+        j ^= bit;
+        bit_rev_[i] = static_cast<std::uint16_t>(j);
+    }
+    constexpr double kFMin = 40.0;
+    constexpr double kFMax = 12000.0;
+    const double ratio = std::pow(kFMax / kFMin, 1.0 / static_cast<double>(kNumLogBins - 1));
+    for (std::size_t i = 0; i < kNumLogBins; ++i) {
+        cached_freqs_hz_[i] = static_cast<float>(kFMin * std::pow(ratio, static_cast<double>(i)));
+    }
     reset();
 }
 
@@ -131,13 +148,7 @@ void SpectrumAnalyzer::push_samples(
 }
 
 void SpectrumAnalyzer::compute_snapshot(double sample_rate, SpectrumSnapshot& out_snapshot) {
-    // Log-spaced frequencies from 40 Hz to 12,000 Hz
-    constexpr double kFMin = 40.0;
-    constexpr double kFMax = 12000.0;
-    const double ratio = std::pow(kFMax / kFMin, 1.0 / static_cast<double>(kNumLogBins - 1));
-    for (std::size_t i = 0; i < kNumLogBins; ++i) {
-        out_snapshot.freqs_hz[i] = static_cast<float>(kFMin * std::pow(ratio, static_cast<double>(i)));
-    }
+    out_snapshot.freqs_hz = cached_freqs_hz_;
 
     const std::uint32_t wp = write_index_.load(std::memory_order_acquire);
 
@@ -146,8 +157,12 @@ void SpectrumAnalyzer::compute_snapshot(double sample_rate, SpectrumSnapshot& ou
     float circuit_energy = 0.0f;
     float ref_energy = 0.0f;
 
-    compute_log_magnitude_db(circuit_ring_, wp, sample_rate, out_snapshot.freqs_hz, raw_circuit, circuit_energy);
-    compute_log_magnitude_db(reference_ring_, wp, sample_rate, out_snapshot.freqs_hz, raw_ref, ref_energy);
+    compute_log_magnitude_db(
+        circuit_ring_, wp, sample_rate, hann_window_, bit_rev_, fft_workspace_,
+        out_snapshot.freqs_hz, raw_circuit, circuit_energy);
+    compute_log_magnitude_db(
+        reference_ring_, wp, sample_rate, hann_window_, bit_rev_, fft_workspace_,
+        out_snapshot.freqs_hz, raw_ref, ref_energy);
     (void)circuit_energy;
 
     out_snapshot.has_reference_signal = (ref_energy > 1.0e-8f);

@@ -1,6 +1,10 @@
 #include "audio_io.hpp"
 
+#include <windows.h>
+
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <utility>
 
 #include "tonegrid/dsp/di_player.hpp"
@@ -92,7 +96,12 @@ bool load_wav_file_mono_f32(
 }
 
 struct AudioIO::Impl {
-    explicit Impl(dsp::Engine& engine) : dsp_engine(engine) {}
+    explicit Impl(dsp::Engine& engine) : dsp_engine(engine) {
+        LARGE_INTEGER freq{};
+        if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+            inv_qpc_freq = 1.0 / static_cast<double>(freq.QuadPart);
+        }
+    }
 
     static void data_callback(
         ma_device* device,
@@ -104,6 +113,9 @@ struct AudioIO::Impl {
         if (self == nullptr) {
             return;
         }
+
+        LARGE_INTEGER t0{};
+        QueryPerformanceCounter(&t0);
 
         const std::uint32_t in_channels = (input != nullptr) ? device->capture.channels : 0;
         auto* out_f = static_cast<float*>(output);
@@ -126,6 +138,29 @@ struct AudioIO::Impl {
                 if (ax > kKnee) {
                     out_f[i] = std::copysign(kKnee + kHeadroom * std::tanh((ax - kKnee) / kHeadroom), x);
                 }
+            }
+        }
+
+        LARGE_INTEGER t1{};
+        QueryPerformanceCounter(&t1);
+        if (self->inv_qpc_freq > 0.0 && frame_count > 0 && device->sampleRate > 0) {
+            const double elapsed_sec =
+                static_cast<double>(t1.QuadPart - t0.QuadPart) * self->inv_qpc_freq;
+            const double budget_sec =
+                static_cast<double>(frame_count) / static_cast<double>(device->sampleRate);
+            const float inst_pct =
+                static_cast<float>(std::clamp((elapsed_sec / budget_sec) * 100.0, 0.0, 999.0));
+
+            const float prev_avg = self->cpu_load_pct.load(std::memory_order_relaxed);
+            const float next_avg = (prev_avg <= 0.0f) ? inst_pct : (prev_avg * 0.90f + inst_pct * 0.10f);
+            self->cpu_load_pct.store(next_avg, std::memory_order_relaxed);
+
+            const float prev_peak = self->peak_cpu_pct.load(std::memory_order_relaxed);
+            if (inst_pct > prev_peak) {
+                self->peak_cpu_pct.store(inst_pct, std::memory_order_relaxed);
+            }
+            if (elapsed_sec > budget_sec) {
+                self->xrun_count.fetch_add(1, std::memory_order_relaxed);
             }
         }
 
@@ -156,8 +191,12 @@ struct AudioIO::Impl {
     int default_capture_idx = -1;
     int default_playback_idx = -1;
 
+    double inv_qpc_freq = 0.0;
     std::atomic<std::uint64_t> callback_count{0};
     std::atomic<std::uint32_t> actual_buffer_frames{0};
+    std::atomic<float> cpu_load_pct{0.0f};
+    std::atomic<float> peak_cpu_pct{0.0f};
+    std::atomic<std::uint32_t> xrun_count{0};
 
     std::string last_error;
 };
@@ -342,6 +381,9 @@ bool AudioIO::start_duplex(
     });
     impl_->callback_count.store(0, std::memory_order_relaxed);
     impl_->actual_buffer_frames.store(actual_period, std::memory_order_relaxed);
+    impl_->cpu_load_pct.store(0.0f, std::memory_order_relaxed);
+    impl_->peak_cpu_pct.store(0.0f, std::memory_order_relaxed);
+    impl_->xrun_count.store(0, std::memory_order_relaxed);
 
     res = ma_device_start(&impl_->device);
     if (res != MA_SUCCESS) {
@@ -374,13 +416,31 @@ void AudioIO::stop() {
     impl_->playback_channels = 0;
     impl_->callback_count.store(0, std::memory_order_relaxed);
     impl_->actual_buffer_frames.store(0, std::memory_order_relaxed);
+    impl_->cpu_load_pct.store(0.0f, std::memory_order_relaxed);
+    impl_->peak_cpu_pct.store(0.0f, std::memory_order_relaxed);
+    impl_->xrun_count.store(0, std::memory_order_relaxed);
     impl_->dsp_engine.di_player().reclaim_all_stopped();
-    impl_->dsp_engine.spice_processor().reclaim_all_stopped();
+    for (std::size_t s = 0; s < dsp::Engine::kMaxSpiceSlots; ++s) {
+        impl_->dsp_engine.spice_slot(s).reclaim_all_stopped();
+    }
     impl_->dsp_engine.nam_processor().reclaim_all_stopped();
     impl_->dsp_engine.ir_convolver().reclaim_all_stopped();
 }
 
+void AudioIO::clear_telemetry() noexcept {
+    impl_->peak_cpu_pct.store(0.0f, std::memory_order_relaxed);
+    impl_->xrun_count.store(0, std::memory_order_relaxed);
+}
+
 AudioStreamStatus AudioIO::status() const {
+    const std::uint32_t frames = impl_->actual_buffer_frames.load(std::memory_order_relaxed);
+    float rt_latency_ms = 0.0f;
+    if (impl_->stream_running && impl_->sample_rate > 0 && frames > 0) {
+        // Duplex capture + playback double-buffered period estimate (+ ~1.5 ms WASAPI shared mixer overhead)
+        const float one_way_ms = (static_cast<float>(frames) * 1000.0f) / static_cast<float>(impl_->sample_rate);
+        rt_latency_ms = (impl_->playback_only ? one_way_ms : (2.0f * one_way_ms)) +
+                        (impl_->exclusive_mode ? 0.3f : 2.0f);
+    }
     return AudioStreamStatus{
         .running = impl_->stream_running,
         .playback_only = impl_->playback_only,
@@ -388,8 +448,12 @@ AudioStreamStatus AudioIO::status() const {
         .sample_rate = impl_->sample_rate,
         .capture_channels = impl_->capture_channels,
         .playback_channels = impl_->playback_channels,
-        .buffer_frames = impl_->actual_buffer_frames.load(std::memory_order_relaxed),
+        .buffer_frames = frames,
         .callback_count = impl_->callback_count.load(std::memory_order_relaxed),
+        .cpu_load_percent = impl_->cpu_load_pct.load(std::memory_order_relaxed),
+        .peak_cpu_percent = impl_->peak_cpu_pct.load(std::memory_order_relaxed),
+        .xrun_count = impl_->xrun_count.load(std::memory_order_relaxed),
+        .round_trip_latency_ms = rt_latency_ms,
         .backend_name = "WASAPI",
         .last_error = impl_->last_error,
     };

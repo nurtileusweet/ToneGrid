@@ -160,6 +160,7 @@ private:
     float smoothed_output_gain_ = 1.0f;
     float spice_wet_blend_ = 1.0f;
     std::array<float, kMaxSpiceSlots> spice_slot_wet_blend_{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, kMaxSpiceSlots> spice_slot_pad_gain_{1.0f, 1.0f, 1.0f, 1.0f};
     float nam_wet_blend_ = 1.0f;
     float ir_wet_blend_ = 1.0f;
 };

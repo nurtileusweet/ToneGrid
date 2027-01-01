@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <d3d11.h>
 #include <dxgi.h>
 
@@ -21,6 +22,7 @@
 #include "imgui_impl_win32.h"
 
 #include "ai_debugger.hpp"
+#include "app_platform.hpp"
 #include "asset_loader.hpp"
 #include "audio_io.hpp"
 #include "board_view.hpp"
@@ -32,6 +34,7 @@
 #include "schematic_view.hpp"
 #include "spectrum_view.hpp"
 #include "theme.hpp"
+#include "tonegrid_version.hpp"
 #include "widgets.hpp"
 #include "tonegrid/dsp/di_library.hpp"
 #include "tonegrid/dsp/di_player.hpp"
@@ -61,9 +64,18 @@ UINT g_resizeWidth = 0;
 UINT g_resizeHeight = 0;
 ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 
-// Custom frameless title bar state (Antigravity / VS Code style)
-constexpr int kTitleBarHeightPx = 48;
+// Custom frameless title bar, HiDPI, Drag & Drop, and close-confirmation state
+constexpr int kBaseTitleBarHeightPx = 48;
+float g_dpiScale = 1.0f;
+float g_pendingDpiScale = 0.0f;
+bool g_closeRequested = false;
+bool g_allowImmediateDestroy = false;
+std::vector<std::wstring> g_droppedFiles;
 std::vector<RECT> g_topbar_interactive_rects;
+
+[[nodiscard]] int current_titlebar_height_px() noexcept {
+    return static_cast<int>(std::lround(static_cast<float>(kBaseTitleBarHeightPx) * g_dpiScale));
+}
 
 void record_topbar_item() {
     const ImVec2 mn = ImGui::GetItemRectMin();
@@ -180,7 +192,7 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (right) return HTRIGHT;
         }
 
-        if (pt.y >= 0 && pt.y < kTitleBarHeightPx) {
+        if (pt.y >= 0 && pt.y < current_titlebar_height_px()) {
             for (const RECT& r : g_topbar_interactive_rects) {
                 if (pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
                     return HTCLIENT;
@@ -192,9 +204,45 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-        mmi->ptMinTrackSize.x = 1024;
-        mmi->ptMinTrackSize.y = 640;
+        mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(1024.0f * g_dpiScale));
+        mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(640.0f * g_dpiScale));
         return 0;
+    }
+    case WM_DPICHANGED: {
+        const UINT new_dpi = HIWORD(wParam);
+        if (new_dpi > 0) {
+            g_pendingDpiScale = static_cast<float>(new_dpi) / 96.0f;
+        }
+        if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
+            SetWindowPos(
+                hwnd, nullptr,
+                suggested->left, suggested->top,
+                suggested->right - suggested->left,
+                suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+    case WM_DROPFILES: {
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFU, nullptr, 0);
+        for (UINT i = 0; i < count; ++i) {
+            const UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
+            if (len > 0) {
+                std::wstring path(len, L'\0');
+                DragQueryFileW(hDrop, i, path.data(), len + 1);
+                g_droppedFiles.push_back(std::move(path));
+            }
+        }
+        DragFinish(hDrop);
+        return 0;
+    }
+    case WM_CLOSE: {
+        if (!g_allowImmediateDestroy) {
+            g_closeRequested = true;
+            return 0;
+        }
+        break;
     }
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED) return 0;
@@ -338,6 +386,7 @@ std::vector<std::filesystem::path> scan_builtin_circuit_presets(const std::files
     };
     scan_dir(assets_dir / L"circuits");
     scan_dir(assets_dir / L"circuits" / L"user");
+    scan_dir(tonegrid::ui::get_user_presets_dir());
     std::sort(presets.begin(), presets.end(), [](const auto& a, const auto& b) {
         return a.stem().wstring() < b.stem().wstring();
     });
@@ -370,6 +419,7 @@ tonegrid::layout::LayoutNetlist circuit_to_layout_netlist(
         case ComponentType::OpAmp: return "OpAmp";
         case ComponentType::Bjt: return "BJT";
         case ComponentType::Jfet: return "JFET";
+        case ComponentType::Triode: return "Triode";
         }
         return "?";
     };
@@ -382,6 +432,7 @@ tonegrid::layout::LayoutNetlist circuit_to_layout_netlist(
         else if (c.type == ComponentType::OpAmp) spec.value_label = c.opamp.model;
         else if (c.type == ComponentType::Bjt) spec.value_label = c.bjt.model;
         else if (c.type == ComponentType::Jfet) spec.value_label = c.jfet.model;
+        else if (c.type == ComponentType::Triode) spec.value_label = c.triode.model;
         else if (c.type == ComponentType::Potentiometer) {
             spec.value_label = tonegrid::ui::format_engineering_value("Pot", c.value);
         } else {
@@ -473,9 +524,19 @@ void draw_vu_meter(
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    tonegrid::ui::init_logging_and_crash_handler();
+    tonegrid::ui::AppSettings app_settings{};
+    (void)tonegrid::ui::load_app_settings(app_settings);
+
     // Core DSP & Audio I/O (untouched real-time audio path)
     tonegrid::dsp::Engine dsp_engine;
     dsp_engine.prepare({});
+    dsp_engine.set_input_channel_mode(
+        static_cast<tonegrid::dsp::InputChannelMode>(std::clamp(app_settings.input_channel_mode, 0, 2)));
+    dsp_engine.set_input_gain_db(app_settings.input_gain_db);
+    dsp_engine.set_output_gain_db(app_settings.output_gain_db);
+    dsp_engine.noise_gate().set_enabled(app_settings.noise_gate_enabled);
+    dsp_engine.noise_gate().set_threshold_db(app_settings.noise_gate_threshold_db);
 
     tonegrid::ui::AudioIO audio_io(dsp_engine);
     audio_io.initialize();
@@ -485,15 +546,37 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     bool open_ai_settings_modal = false;
     bool open_new_preset_modal = false;
     bool open_save_preset_modal = false;
+    bool open_unsaved_exit_modal = false;
+    bool open_about_modal = false;
+    bool project_dirty = false;
     char preset_modal_name_buf[128] = "My Custom Pedal";
     char preset_modal_author_buf[128] = "ToneGrid User";
+    strncpy_s(preset_modal_author_buf, sizeof(preset_modal_author_buf), app_settings.default_author.c_str(), _TRUNCATE);
     float preset_modal_supply_v = 9.0f;
 
     int selected_capture = audio_io.default_capture_index();
     int selected_playback = audio_io.default_playback_index();
+    if (!app_settings.capture_device_name.empty()) {
+        const auto& caps = audio_io.capture_devices();
+        for (std::size_t i = 0; i < caps.size(); ++i) {
+            if (caps[i].name == app_settings.capture_device_name) {
+                selected_capture = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (!app_settings.playback_device_name.empty()) {
+        const auto& pbs = audio_io.playback_devices();
+        for (std::size_t i = 0; i < pbs.size(); ++i) {
+            if (pbs[i].name == app_settings.playback_device_name) {
+                selected_playback = static_cast<int>(i);
+                break;
+            }
+        }
+    }
     constexpr std::array<std::uint32_t, 4> kBufferOptions = {64, 128, 256, 512};
-    int selected_buffer_idx = 1;
-    bool exclusive_mode = false;
+    int selected_buffer_idx = std::clamp(app_settings.buffer_size_index, 0, 3);
+    bool exclusive_mode = app_settings.exclusive_mode;
 
     std::string loaded_wav_name;
     std::string di_load_error;
@@ -519,7 +602,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     tonegrid::ui::PartCategory selected_category = tonegrid::ui::PartCategory::All;
     tonegrid::ui::CanvasViewport canvas_viewport{};
     tonegrid::ui::SchematicViewport schematic_viewport{};
-    tonegrid::layout::StripboardStyle stripboard_style = tonegrid::layout::StripboardStyle::Pedal1590B;
+    schematic_viewport.paper_mode = app_settings.paper_mode;
+    tonegrid::layout::StripboardStyle stripboard_style =
+        (app_settings.stripboard_style == 2) ? tonegrid::layout::StripboardStyle::Pedal1590BB
+                                             : tonegrid::layout::StripboardStyle::Pedal1590B;
     std::string status_toast;
 
     // Active .psim Project + Board + Auto-Router candidates + BOM
@@ -693,9 +779,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         }
 
         loaded_spice_name = display_name;
+        project_dirty = false;
         trigger_live_dsp_rebuild();
         status_toast = "Loaded " + display_name;
         return true;
+    };
+
+    auto save_autosave_snapshot = [&]() {
+        try {
+            tonegrid::layout::sync_board_into_psim(active_project, active_board);
+            std::ofstream ofs(tonegrid::ui::get_autosave_recovery_path(), std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs << tonegrid::layout::serialize_psim_json(active_project);
+            }
+        } catch (...) {
+        }
+    };
+
+    auto clear_autosave_snapshot = []() {
+        std::error_code ec;
+        std::filesystem::remove(tonegrid::ui::get_autosave_recovery_path(), ec);
     };
 
     // Arrange initial schematic and preload initial sample circuit into DSP engine
@@ -723,6 +826,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             .schematic_placements = schematic_viewport.placements,
         });
         redo_stack.clear();
+        project_dirty = true;
+        save_autosave_snapshot();
     };
 
     auto apply_editor_snapshot = [&](EditorSnapshot&& snap) {
@@ -782,7 +887,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
     char llm_model_buf[128] = "gemini-2.5-flash";
     char llm_key_buf[256] = "";
-    {
+    strncpy_s(llm_endpoint_buf, sizeof(llm_endpoint_buf), app_settings.llm_endpoint.c_str(), _TRUNCATE);
+    strncpy_s(llm_model_buf, sizeof(llm_model_buf), app_settings.llm_model.c_str(), _TRUNCATE);
+    if (!app_settings.llm_api_key.empty()) {
+        strncpy_s(llm_key_buf, sizeof(llm_key_buf), app_settings.llm_api_key.c_str(), _TRUNCATE);
+    } else {
         char* env_val = nullptr;
         std::size_t env_len = 0;
         if (_dupenv_s(&env_val, &env_len, "GEMINI_API_KEY") == 0 && env_val != nullptr) {
@@ -807,12 +916,35 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     wc.lpszClassName = L"ToneGridWindowClass";
     if (!RegisterClassExW(&wc)) return 1;
 
+    int init_x = CW_USEDEFAULT;
+    int init_y = CW_USEDEFAULT;
+    const int init_w = std::clamp(app_settings.window_w, 1024, 7680);
+    const int init_h = std::clamp(app_settings.window_h, 640, 4320);
+    if (app_settings.window_x >= GetSystemMetrics(SM_XVIRTUALSCREEN) &&
+        app_settings.window_y >= GetSystemMetrics(SM_YVIRTUALSCREEN)) {
+        init_x = app_settings.window_x;
+        init_y = app_settings.window_y;
+    }
+
+    const std::wstring win_title = wide_to_utf8(L"").empty()
+        ? (L"ToneGrid Studio v" + [&]() {
+              const std::string vs = TONEGRID_VERSION_STRING;
+              return std::wstring(vs.begin(), vs.end());
+          }())
+        : L"ToneGrid Studio";
     HWND hwnd = CreateWindowW(
-        wc.lpszClassName, L"ToneGrid Studio", WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1440, 900, nullptr, nullptr, wc.hInstance, nullptr);
+        wc.lpszClassName, win_title.c_str(), WS_OVERLAPPEDWINDOW,
+        init_x, init_y, init_w, init_h, nullptr, nullptr, wc.hInstance, nullptr);
     if (hwnd == nullptr) {
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 1;
+    }
+    DragAcceptFiles(hwnd, TRUE);
+    {
+        const UINT dpi = GetDpiForWindow(hwnd);
+        if (dpi > 0) {
+            g_dpiScale = std::clamp(static_cast<float>(dpi) / 96.0f, 0.75f, 3.5f);
+        }
     }
     if (wc.hIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
     if (wc.hIconSm) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
@@ -847,18 +979,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
-    ShowWindow(hwnd, nCmdShow);
+    ShowWindow(hwnd, app_settings.window_maximized ? SW_SHOWMAXIMIZED : nCmdShow);
     UpdateWindow(hwnd);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = nullptr;
+    const std::string imgui_ini_utf8 = wide_to_utf8(tonegrid::ui::get_imgui_ini_path().wstring());
+    io.IniFilename = imgui_ini_utf8.c_str();
 
-    const auto fonts = tonegrid::ui::load_tone3000_fonts(io, resolved_assets_utf8.c_str());
+    tonegrid::ui::ThemeFonts fonts =
+        tonegrid::ui::load_tone3000_fonts(io, resolved_assets_utf8.c_str(), g_dpiScale);
     tonegrid::ui::load_ic_database(resolved_assets_utf8.c_str());
-    tonegrid::ui::apply_tone3000_theme();
+    tonegrid::ui::apply_tone3000_theme(g_dpiScale);
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -887,6 +1021,105 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             g_resizeWidth = 0;
             g_resizeHeight = 0;
             create_render_target();
+        }
+
+        // Dynamic Per-Monitor v2 HiDPI font & style rebuild on WM_DPICHANGED
+        if (g_pendingDpiScale > 0.0f) {
+            const float next_scale = std::clamp(g_pendingDpiScale, 0.75f, 3.5f);
+            g_pendingDpiScale = 0.0f;
+            if (std::fabs(next_scale - g_dpiScale) > 0.01f) {
+                g_dpiScale = next_scale;
+                ImGui_ImplDX11_InvalidateDeviceObjects();
+                io.Fonts->Clear();
+                fonts = tonegrid::ui::load_tone3000_fonts(io, resolved_assets_utf8.c_str(), g_dpiScale);
+                io.Fonts->Build();
+                ImGui_ImplDX11_CreateDeviceObjects();
+                tonegrid::ui::apply_tone3000_theme(g_dpiScale);
+            }
+        }
+
+        // Handle OS Drag & Drop files (.psim, .json, .nam, .wav)
+        if (!g_droppedFiles.empty()) {
+            auto dropped = std::move(g_droppedFiles);
+            g_droppedFiles.clear();
+            for (const auto& wpath : dropped) {
+                const std::filesystem::path fp(wpath);
+                std::string ext = wide_to_utf8(fp.extension().wstring());
+                for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                const std::string fname = wide_to_utf8(fp.filename().wstring());
+
+                if (ext == ".psim" || ext == ".json") {
+                    std::ifstream ifs(fp, std::ios::in | std::ios::binary);
+                    if (ifs.is_open()) {
+                        std::string content(
+                            (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                        push_undo_snapshot();
+                        if (load_project_json_text(content, fname, true)) {
+                            tonegrid::ui::push_recent_project(app_settings, wide_to_utf8(fp.wstring()));
+                            tonegrid::ui::log_info("Drag-dropped circuit loaded: " + fname);
+                        }
+                    }
+                } else if (ext == ".nam") {
+                    asset_loader.request_nam_model(wpath, fname, get_active_sample_rate());
+                    app_settings.last_nam_path = wide_to_utf8(fp.wstring());
+                    status_toast = "Loading dropped NAM model: " + fname;
+                } else if (ext == ".wav") {
+                    std::string low_name = fname;
+                    for (char& ch : low_name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    std::error_code ec;
+                    const auto fsz = std::filesystem::file_size(fp, ec);
+                    const bool looks_like_ir =
+                        (!ec && fsz > 0 && fsz < 320 * 1024) ||
+                        low_name.find("ir") != std::string::npos ||
+                        low_name.find("cab") != std::string::npos ||
+                        low_name.find("4x12") != std::string::npos ||
+                        low_name.find("2x12") != std::string::npos ||
+                        low_name.find("1x12") != std::string::npos;
+                    if (looks_like_ir) {
+                        asset_loader.request_ir_wav(wpath, fname, get_active_sample_rate());
+                        app_settings.last_ir_path = wide_to_utf8(fp.wstring());
+                        status_toast = "Loading dropped Cabinet IR: " + fname;
+                    } else {
+                        selected_di_preset_idx = -1;
+                        asset_loader.request_di_wav(wpath, fname);
+                        app_settings.last_di_path = wide_to_utf8(fp.wstring());
+                        status_toast = "Loading dropped DI WAV: " + fname;
+                    }
+                } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp") {
+                    if (llm_key_buf[0] == '\0') {
+                        open_ai_settings_modal = true;
+                        status_toast = "Set Vision LLM API key to import dropped schematic image.";
+                    } else if (!image_importer.is_busy()) {
+                        image_importer.start_import(fp, llm_endpoint_buf, llm_model_buf, llm_key_buf);
+                        status_toast = "AI importing dropped schematic image: " + fname;
+                    }
+                } else {
+                    status_toast = "Unsupported dropped file type: " + fname;
+                }
+            }
+        }
+
+        if (IsWindow(hwnd)) {
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof(wp);
+            if (GetWindowPlacement(hwnd, &wp)) {
+                app_settings.window_maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+                app_settings.window_x = wp.rcNormalPosition.left;
+                app_settings.window_y = wp.rcNormalPosition.top;
+                app_settings.window_w = std::max<int>(1024, wp.rcNormalPosition.right - wp.rcNormalPosition.left);
+                app_settings.window_h = std::max<int>(640, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
+            }
+        }
+
+        // Intercept window close request when schematic has unsaved changes
+        if (g_closeRequested) {
+            g_closeRequested = false;
+            if (!project_dirty) {
+                g_allowImmediateDestroy = true;
+                DestroyWindow(hwnd);
+                continue;
+            }
+            open_unsaved_exit_modal = true;
         }
 
         // Lock-free retired memory reclamation & background asset polling
@@ -1049,9 +1282,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.071f, 0.071f, 0.086f, 1.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 0.0f));
+            const int titlebar_px = current_titlebar_height_px();
             ImGui::BeginChild(
                 "##TopBar",
-                ImVec2(0.0f, static_cast<float>(kTitleBarHeightPx)),
+                ImVec2(0.0f, static_cast<float>(titlebar_px)),
                 ImGuiChildFlags_None,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             {
@@ -1065,15 +1299,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     tonegrid::ui::colors::kBorder,
                     1.0f);
 
-                ImGui::SetCursorPos(ImVec2(12.0f, 9.0f));
+                ImGui::SetCursorPos(ImVec2(12.0f * g_dpiScale, 9.0f * g_dpiScale));
 
-                // ToneGrid vector brand logo & active project title
+                // ToneGrid vector brand logo & active project title (with '*' dirty marker)
                 const ImVec2 lp = ImGui::GetCursorScreenPos();
-                draw_tonegrid_logo_badge(tdl, lp, 30.0f);
-                ImGui::Dummy(ImVec2(30.0f, 30.0f));
-                ImGui::SameLine(0.0f, 10.0f);
+                draw_tonegrid_logo_badge(tdl, lp, 30.0f * g_dpiScale);
+                if (ImGui::InvisibleButton("##about_logo_btn", ImVec2(30.0f * g_dpiScale, 30.0f * g_dpiScale))) {
+                    open_about_modal = true;
+                }
+                record_topbar_item();
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("About ToneGrid Studio v" TONEGRID_VERSION_STRING);
+                }
+                ImGui::SameLine(0.0f, 10.0f * g_dpiScale);
 
-                ImGui::SetCursorPosY(10.0f);
+                ImGui::SetCursorPosY(10.0f * g_dpiScale);
                 ImGui::PushFont(fonts.semibold);
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted("ToneGrid");
@@ -1081,8 +1321,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 ImGui::SameLine(0.0f, 8.0f);
                 ImGui::TextDisabled("|");
                 ImGui::SameLine(0.0f, 8.0f);
-                ImGui::TextDisabled("%s",
-                    active_layout_netlist.name.empty() ? "Untitled Pedal" : active_layout_netlist.name.c_str());
+                ImGui::TextDisabled("%s%s",
+                    active_layout_netlist.name.empty() ? "Untitled Pedal" : active_layout_netlist.name.c_str(),
+                    project_dirty ? " *" : "");
 
                 // Center-left segmented mode switcher: [Design] [Breadboard] [Stripboard] [Simulate]
                 ImGui::SameLine(0.0f, 20.0f);
@@ -1263,9 +1504,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
                                 const std::string fname = wide_to_utf8(std::filesystem::path(p).filename().wstring());
                                 if (load_project_json_text(content, fname, true)) {
-                                    // Persist copy into assets/circuits/user/ so it appears in all Preset pickers!
+                                    // Persist copy into %APPDATA%\ToneGrid\presets\ (Program Files safe!)
                                     std::error_code ec;
-                                    const std::filesystem::path user_dir = resolved_assets_dir / L"circuits" / L"user";
+                                    const std::filesystem::path user_dir = tonegrid::ui::get_user_presets_dir();
                                     std::filesystem::create_directories(user_dir, ec);
                                     const std::filesystem::path dest = user_dir / std::filesystem::path(p).filename();
                                     std::ofstream ofs(dest, std::ios::binary);
@@ -1273,7 +1514,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         ofs << content;
                                         ofs.close();
                                         builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
-                                        status_toast = "Imported & added to library: " + fname;
+                                        status_toast = "Imported & added to user library: " + fname;
                                     }
                                 }
                             } else {
@@ -1320,6 +1561,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             status_toast = "Clipboard is empty.";
                         }
                     }
+                    {
+                        std::error_code ec;
+                        const auto autosave_p = tonegrid::ui::get_autosave_recovery_path();
+                        if (std::filesystem::exists(autosave_p, ec)) {
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Restore Last Crash Autosave")) {
+                                std::ifstream ifs(autosave_p, std::ios::in | std::ios::binary);
+                                if (ifs.is_open()) {
+                                    std::string content(
+                                        (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                                    if (load_project_json_text(content, "Autosave Recovery", true)) {
+                                        project_dirty = true;
+                                        status_toast = "Restored last autosaved schematic!";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Open User Presets Folder (%APPDATA%)")) {
+                        const auto udir = tonegrid::ui::get_user_presets_dir();
+                        ShellExecuteW(hwnd, L"open", udir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                    if (ImGui::MenuItem("About ToneGrid Studio v" TONEGRID_VERSION_STRING "...")) {
+                        open_about_modal = true;
+                    }
                     ImGui::EndPopup();
                 }
 
@@ -1359,6 +1626,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         std::ofstream ofs(out_path, std::ios::binary);
                         if (ofs.is_open()) {
                             ofs << payload;
+                            project_dirty = false;
+                            clear_autosave_snapshot();
+                            tonegrid::ui::push_recent_project(app_settings, wide_to_utf8(out_path.wstring()));
                             status_toast = "Saved " + wide_to_utf8(out_path.filename().wstring());
                         } else {
                             status_toast = "Failed to save file.";
@@ -1370,7 +1640,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 // Antigravity / Fluent-style window caption buttons pinned to the top-right edge
                 const float cap_x0 = tb_sz.x - kWinBtnsW;
                 const float btn_w = 44.0f;
-                const float btn_h = static_cast<float>(kTitleBarHeightPx) - 1.0f;
+                const float btn_h = static_cast<float>(titlebar_px) - 1.0f;
                 tdl->AddLine(
                     ImVec2(tb_pos.x + cap_x0 - 1.0f, tb_pos.y + 11.0f),
                     ImVec2(tb_pos.x + cap_x0 - 1.0f, tb_pos.y + btn_h - 11.0f),
@@ -2499,7 +2769,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                                  static_cast<float>(status.sample_rate))
                                               : 0.0f;
                         ImGui::TextColored(ImVec4(0.133f, 0.773f, 0.369f, 1.0f),
-                            "[RUNNING %u Hz | %u fr (%.2f ms)]", status.sample_rate, status.buffer_frames, lat);
+                            "[RUNNING %u Hz | %u fr (~%.1f ms RT) | CPU %.1f%% (pk %.0f%%) | XRUN %u]",
+                            status.sample_rate,
+                            status.buffer_frames,
+                            status.round_trip_latency_ms > 0.0f ? status.round_trip_latency_ms : lat,
+                            status.cpu_load_percent,
+                            status.peak_cpu_percent,
+                            status.xrun_count);
+                        if (status.xrun_count > 0) {
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton("Reset##xr")) {
+                                audio_io.clear_telemetry();
+                            }
+                        }
                     } else {
                         ImGui::TextDisabled("[STOPPED]");
                     }
@@ -2996,13 +3278,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             ImGui::EndPopup();
         }
 
-        // Save Current Preset directly into User Library (assets/circuits/user/)
+        // Save Current Preset directly into User Library (%APPDATA%\ToneGrid\presets\)
         if (open_save_preset_modal) {
             ImGui::OpenPopup("Save Preset to Library");
             open_save_preset_modal = false;
         }
         if (ImGui::BeginPopupModal("Save Preset to Library", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextDisabled("Saves to assets/circuits/user/ so it appears in all Preset & Pedalboard pickers.");
+            ImGui::TextDisabled("Saves to %%APPDATA%%\\ToneGrid\\presets\\ so it works anywhere and persists across updates.");
             ImGui::Spacing();
             ImGui::SetNextItemWidth(340.0f);
             ImGui::InputText("Preset Name##sv", preset_modal_name_buf, sizeof(preset_modal_name_buf));
@@ -3027,13 +3309,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 if (slug.empty()) slug = "custom_pedal";
 
                 std::error_code ec;
-                const std::filesystem::path user_dir = resolved_assets_dir / L"circuits" / L"user";
+                const std::filesystem::path user_dir = tonegrid::ui::get_user_presets_dir();
                 std::filesystem::create_directories(user_dir, ec);
                 const std::filesystem::path dest = user_dir / (slug + ".psim");
                 std::ofstream ofs(dest, std::ios::binary);
                 if (ofs.is_open()) {
                     ofs << payload;
                     ofs.close();
+                    project_dirty = false;
+                    clear_autosave_snapshot();
                     builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
                     status_toast = "Saved to User Presets: " + slug + ".psim";
                 } else {
@@ -3074,8 +3358,85 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             ImGui::InputText("Model Name", llm_model_buf, sizeof(llm_model_buf));
             ImGui::SetNextItemWidth(460.0f);
             ImGui::InputText("API Key", llm_key_buf, sizeof(llm_key_buf), ImGuiInputTextFlags_Password);
+            ImGui::TextDisabled("API key is encrypted locally via Windows DPAPI and sent via x-goog-api-key / Bearer header.");
             ImGui::Spacing();
             if (ImGui::Button("Done", ImVec2(120.0f, 28.0f))) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
+        // Unsaved Schematic Changes Exit Confirmation Modal
+        if (open_unsaved_exit_modal) {
+            ImGui::OpenPopup("Unsaved Schematic Changes");
+            open_unsaved_exit_modal = false;
+        }
+        if (ImGui::BeginPopupModal("Unsaved Schematic Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Text("You have unsaved edits in '%s'.",
+                active_project.meta.name.empty() ? "Untitled Pedal" : active_project.meta.name.c_str());
+            ImGui::TextDisabled("Save your project before closing ToneGrid Studio?");
+            ImGui::Spacing();
+            if (ImGui::Button("Save & Exit", ImVec2(130.0f, 28.0f))) {
+                const std::wstring p = save_file_dialog(
+                    hwnd,
+                    L"ToneGrid Project (*.psim)\0*.psim\0SPICE Netlist (*.json)\0*.json\0All Files (*.*)\0*.*\0",
+                    L"psim",
+                    L"Save Project Before Exit");
+                if (!p.empty()) {
+                    tonegrid::layout::sync_board_into_psim(active_project, active_board);
+                    const std::filesystem::path out_path(p);
+                    const bool as_v1 = (out_path.extension() == ".json");
+                    const std::string payload = as_v1
+                                                    ? tonegrid::layout::psim_to_spice_json(active_project)
+                                                    : tonegrid::layout::serialize_psim_json(active_project);
+                    std::ofstream ofs(out_path, std::ios::binary);
+                    if (ofs.is_open()) {
+                        ofs << payload;
+                        ofs.close();
+                        project_dirty = false;
+                        clear_autosave_snapshot();
+                        ImGui::CloseCurrentPopup();
+                        g_allowImmediateDestroy = true;
+                        DestroyWindow(hwnd);
+                    }
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Discard & Exit", ImVec2(130.0f, 28.0f))) {
+                project_dirty = false;
+                clear_autosave_snapshot();
+                ImGui::CloseCurrentPopup();
+                g_allowImmediateDestroy = true;
+                DestroyWindow(hwnd);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel##ex", ImVec2(95.0f, 28.0f))) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
+        // About ToneGrid Studio Modal (single CMake version source of truth)
+        if (open_about_modal) {
+            ImGui::OpenPopup("About ToneGrid Studio");
+            open_about_modal = false;
+        }
+        if (ImGui::BeginPopupModal("About ToneGrid Studio", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::PushFont(fonts.semibold);
+            ImGui::Text("ToneGrid Studio v" TONEGRID_VERSION_STRING);
+            ImGui::PopFont();
+            ImGui::TextDisabled("Real-Time Guitar Pedal & Vacuum Tube SPICE Simulator + 1590B/1590BB Constructor");
+            ImGui::Separator();
+            ImGui::Text("Drag & Drop: Drop .psim, .json, .nam, .wav (DI or IR), or schematic images anywhere.");
+            ImGui::TextDisabled("User Data: %%APPDATA%%\\ToneGrid  |  Logs & Crash Dumps: %%LOCALAPPDATA%%\\ToneGrid\\logs");
+            ImGui::TextDisabled("Third-Party: Eigen 3.4 (MPL-2.0), NeuralAmpModelerCore, FFTConvolver, Dear ImGui, miniaudio");
+            ImGui::Spacing();
+            if (ImGui::Button("Open Logs Folder", ImVec2(145.0f, 28.0f))) {
+                const auto ldir = tonegrid::ui::get_local_logs_dir();
+                ShellExecuteW(hwnd, L"open", ldir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Close", ImVec2(95.0f, 28.0f))) {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::EndPopup();
@@ -3090,12 +3451,59 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         g_swapChainOccluded = (hr == DXGI_STATUS_OCCLUDED);
     }
 
+    // Persist session settings & encrypted API key to %APPDATA%\ToneGrid\settings.json
+    {
+        const auto& caps = audio_io.capture_devices();
+        if (selected_capture >= 0 && static_cast<std::size_t>(selected_capture) < caps.size()) {
+            app_settings.capture_device_name = caps[static_cast<std::size_t>(selected_capture)].name;
+        }
+        const auto& pbs = audio_io.playback_devices();
+        if (selected_playback >= 0 && static_cast<std::size_t>(selected_playback) < pbs.size()) {
+            app_settings.playback_device_name = pbs[static_cast<std::size_t>(selected_playback)].name;
+        }
+        app_settings.input_channel_mode = static_cast<int>(dsp_engine.input_channel_mode());
+        app_settings.buffer_size_index = selected_buffer_idx;
+        app_settings.exclusive_mode = exclusive_mode;
+        app_settings.input_gain_db = dsp_engine.input_gain_db();
+        app_settings.output_gain_db = dsp_engine.output_gain_db();
+        app_settings.noise_gate_enabled = dsp_engine.noise_gate().enabled();
+        app_settings.noise_gate_threshold_db = dsp_engine.noise_gate().threshold_db();
+        app_settings.paper_mode = schematic_viewport.paper_mode;
+        app_settings.stripboard_style =
+            (stripboard_style == tonegrid::layout::StripboardStyle::Pedal1590BB) ? 2 : 1;
+        if (preset_modal_author_buf[0] != '\0') {
+            app_settings.default_author = preset_modal_author_buf;
+        }
+        app_settings.llm_endpoint = llm_endpoint_buf;
+        app_settings.llm_model = llm_model_buf;
+        app_settings.llm_api_key = llm_key_buf;
+
+        if (IsWindow(hwnd)) {
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof(wp);
+            if (GetWindowPlacement(hwnd, &wp)) {
+                app_settings.window_maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+                app_settings.window_x = wp.rcNormalPosition.left;
+                app_settings.window_y = wp.rcNormalPosition.top;
+                app_settings.window_w = std::max<int>(1024, wp.rcNormalPosition.right - wp.rcNormalPosition.left);
+                app_settings.window_h = std::max<int>(640, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
+            }
+        }
+        (void)tonegrid::ui::save_app_settings(app_settings);
+    }
+
+    ai_debugger.cancel();
+    image_importer.cancel();
     audio_io.shutdown();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     cleanup_device_d3d();
-    DestroyWindow(hwnd);
+    if (IsWindow(hwnd)) {
+        g_allowImmediateDestroy = true;
+        DestroyWindow(hwnd);
+    }
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    tonegrid::ui::log_info("ToneGrid Studio shut down cleanly.");
     return 0;
 }

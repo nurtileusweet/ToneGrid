@@ -140,6 +140,13 @@ DiPlaybackStatus DiPlayer::status() const noexcept {
 void DiPlayer::begin_block() noexcept {
     block_clip_ = active_clip_.load(std::memory_order_acquire);
     block_ref_clip_ = active_ref_clip_.load(std::memory_order_acquire);
+    block_playing_ = playing_.load(std::memory_order_relaxed);
+    block_looping_ = looping_.load(std::memory_order_relaxed);
+    block_ref_rate_ratio_ =
+        (block_ref_clip_ != nullptr && block_clip_ != nullptr && block_clip_->sample_rate > 0)
+            ? (static_cast<double>(block_ref_clip_->sample_rate) /
+               static_cast<double>(block_clip_->sample_rate))
+            : 1.0;
     if (block_clip_ != last_clip_) {
         last_clip_ = block_clip_;
         playhead_ = 0.0;
@@ -160,22 +167,20 @@ float DiPlayer::next_sample(double engine_sample_rate, float* out_reference_samp
     if (out_reference_sample != nullptr) {
         *out_reference_sample = 0.0f;
     }
-    if (block_clip_ == nullptr || block_clip_->samples.empty()) {
-        return 0.0f;
-    }
-    if (!playing_.load(std::memory_order_relaxed)) {
+    if (!block_playing_ || block_clip_ == nullptr || block_clip_->samples.empty()) {
         return 0.0f;
     }
 
     const auto& samples = block_clip_->samples;
     const std::size_t count = samples.size();
-    const bool loop = looping_.load(std::memory_order_relaxed);
+    const bool loop = block_looping_;
 
     if (playhead_ >= static_cast<double>(count)) {
         if (loop) {
             playhead_ = std::fmod(playhead_, static_cast<double>(count));
         } else {
             playhead_ = 0.0;
+            block_playing_ = false;
             playing_.store(false, std::memory_order_relaxed);
             return 0.0f;
         }
@@ -198,8 +203,7 @@ float DiPlayer::next_sample(double engine_sample_rate, float* out_reference_samp
         block_ref_clip_ != nullptr && !block_ref_clip_->samples.empty()) {
         const auto& r_samples = block_ref_clip_->samples;
         const std::size_t r_count = r_samples.size();
-        const double time_sec = playhead_ / static_cast<double>(block_clip_->sample_rate);
-        double r_pos = time_sec * static_cast<double>(block_ref_clip_->sample_rate);
+        double r_pos = playhead_ * block_ref_rate_ratio_;
         if (r_pos >= static_cast<double>(r_count)) {
             r_pos = loop ? std::fmod(r_pos, static_cast<double>(r_count)) : -1.0;
         }
@@ -220,6 +224,7 @@ float DiPlayer::next_sample(double engine_sample_rate, float* out_reference_samp
             playhead_ = std::fmod(playhead_, static_cast<double>(count));
         } else {
             playhead_ = 0.0;
+            block_playing_ = false;
             playing_.store(false, std::memory_order_relaxed);
         }
     }

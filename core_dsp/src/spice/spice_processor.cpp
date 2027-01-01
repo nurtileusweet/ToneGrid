@@ -82,6 +82,7 @@ struct SpiceProcessor::CircuitSlot {
     bool oversample_2x = false;
     HalfBand2x halfband;
     std::size_t pot_count = 0;
+    double dc_output_offset = 0.0; // Uncoupled DC resting voltage on output_node (0.0 when AC-coupled)
 
     // UI writes target_positions; audio thread smoothly tracks smoothed_positions.
     std::array<std::atomic<float>, SpiceProcessor::kMaxPotentiometers> target_positions{};
@@ -121,6 +122,10 @@ bool build_prepared_from_netlist(
     const double solver_sr = has_nonlinear ? (target_sr * 2.0) : target_sr;
     if (!slot->solver.build(netlist, solver_sr, out_error)) {
         return false;
+    }
+    const double resting_dc = slot->solver.node_voltage(netlist.output_node);
+    if (std::isfinite(resting_dc) && std::fabs(resting_dc) > 0.02) {
+        slot->dc_output_offset = resting_dc;
     }
 
     slot->pot_count = pot_indices.size();
@@ -359,20 +364,21 @@ void SpiceProcessor::process_mono_in_place(
                 }
             }
 
+            const double dc_off = slot->dc_output_offset;
             if (slot->oversample_2x) {
                 for (std::uint32_t i = 0; i < sub; ++i) {
                     double u0 = 0.0;
                     double u1 = 0.0;
                     slot->halfband.upsample(static_cast<double>(mono_samples[offset + i]), u0, u1);
-                    const double y0 = slot->solver.process_sample(u0);
-                    const double y1 = slot->solver.process_sample(u1);
+                    const double y0 = slot->solver.process_sample(u0) - dc_off;
+                    const double y1 = slot->solver.process_sample(u1) - dc_off;
                     const double v_out = slot->halfband.downsample(y0, y1);
                     mono_samples[offset + i] = sanitize_spice_sample(v_out);
                 }
             } else {
                 for (std::uint32_t i = 0; i < sub; ++i) {
                     const double v_out = slot->solver.process_sample(
-                        static_cast<double>(mono_samples[offset + i]));
+                        static_cast<double>(mono_samples[offset + i])) - dc_off;
                     mono_samples[offset + i] = sanitize_spice_sample(v_out);
                 }
             }
