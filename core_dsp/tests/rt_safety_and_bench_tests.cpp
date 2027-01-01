@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <new>
 #include <random>
@@ -84,6 +85,25 @@ void operator delete[](void* p, std::size_t) noexcept {
 }
 
 int main() {
+    std::set_terminate([]() {
+        std::cerr << "TERMINATE: ";
+        if (auto ep = std::current_exception()) {
+            try {
+                std::rethrow_exception(ep);
+            } catch (const std::exception& e) {
+                std::cerr << "std::exception: " << e.what();
+            } catch (...) {
+                std::cerr << "unknown exception";
+            }
+        } else {
+            std::cerr << "no active exception";
+        }
+        std::cerr << std::endl;
+        std::_Exit(42);
+    });
+    std::cerr << std::unitbuf;
+    std::cout << std::unitbuf;
+    std::cout << "[rt_safety] start\n";
     namespace fs = std::filesystem;
     using namespace tonegrid::dsp;
     using namespace tonegrid::dsp::spice;

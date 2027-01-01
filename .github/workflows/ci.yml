@@ -65,6 +65,14 @@ jobs:
           $bench = $out | Where-Object { "$_" -match "ALL .* PRESETS PASS|100% tests passed" } | Select-Object -First 5
           foreach ($b in $bench) { Write-Host "::notice::$b" }
           if ($code -ne 0) {
+            Write-Host "=== Direct rerun of spice_rt_safety_tests for diagnostics ==="
+            $exe = Get-ChildItem -Path build/release -Recurse -Filter spice_rt_safety_tests.exe | Select-Object -First 1
+            if ($exe) {
+              $diag = & $exe.FullName 2>&1 | ForEach-Object { "$_" }
+              $diag | ForEach-Object { Write-Host $_ }
+              $tail = $diag | Select-Object -Last 6
+              foreach ($t in $tail) { Write-Host "::error::RT: $t" }
+            }
             $errs = $out | Where-Object { "$_" -match "FAIL|FATAL|Failed|Exception" } | Select-Object -First 8
             foreach ($e in $errs) { Write-Host "::error::$e" }
             exit $code
