@@ -62,16 +62,16 @@ std::vector<float> resample_impulse_windowed_sinc(
     const double support_radius =
         static_cast<double>(kBaseHalfTaps) * ((ratio > 1.0) ? ratio : 1.0);
     const double inv_support = 1.0 / support_radius;
-    // Ideal continuous kernel integral is 1/(2*fc); multiplying by (2*fc * ratio) yields
-    // unity interpolation amplitude * discrete-convolution dt scaling (ratio).
-    const double kernel_scale = 2.0 * fc * ratio;
+    // Ideal continuous kernel integral is 1/(2*fc); multiplying by 2*fc yields unity passband
+    // interpolation amplitude so 44.1 / 48 / 96 kHz source WAVs match 1:1 at target_sr.
+    const double kernel_scale = 2.0 * fc;
 
-    std::vector<float> SanitizedSrc(src.size());
+    std::vector<float> sanitized_src(src.size());
     for (std::size_t i = 0; i < src.size(); ++i) {
-        SanitizedSrc[i] = sanitize_ir_sample(src[i]);
+        sanitized_src[i] = sanitize_ir_sample(src[i]);
     }
 
-    const auto src_n = static_cast<std::ptrdiff_t>(SanitizedSrc.size());
+    const auto src_n = static_cast<std::ptrdiff_t>(sanitized_src.size());
     std::vector<float> dst(dst_len, 0.0f);
 
     for (std::size_t i = 0; i < dst_len; ++i) {
@@ -91,7 +91,7 @@ std::vector<float> resample_impulse_windowed_sinc(
             const double sinc = (std::fabs(x) < 1.0e-9)
                                     ? 1.0
                                     : (std::sin(kPi * x) / (kPi * x));
-            acc += static_cast<double>(SanitizedSrc[static_cast<std::size_t>(k)]) * (sinc * win);
+            acc += static_cast<double>(sanitized_src[static_cast<std::size_t>(k)]) * (sinc * win);
         }
         dst[i] = sanitize_ir_sample(static_cast<float>(acc * kernel_scale));
     }
@@ -148,33 +148,36 @@ bool IrConvolver::prepare_impulse(
         return false;
     }
 
-    // Sample-rate-invariant unity-energy normalization for real cabinet IRs (> 8 samples)
-    // so peak-normalized 0 dBFS WAV impulses at 44.1 / 48 / 96 kHz produce identical loudness
-    // without adding +10..+18 dB of unexpected gain.
-    std::vector<float> norm_source = mono_samples;
-    if (norm_source.size() > 8) {
-        double sum_sq = 0.0;
-        for (float s : norm_source) {
-            const float clean = sanitize_ir_sample(s);
-            sum_sq += static_cast<double>(clean) * static_cast<double>(clean);
-        }
-        const double sr_scale = 48000.0 / std::max(1.0, static_cast<double>(ir_sample_rate));
-        const double ref_l2_energy = std::sqrt(sum_sq * sr_scale);
-        if (ref_l2_energy > 1.0 && std::isfinite(ref_l2_energy)) {
-            const float inv_energy = static_cast<float>(1.0 / ref_l2_energy);
-            for (float& s : norm_source) {
-                s = sanitize_ir_sample(s) * inv_energy;
-            }
-        }
-    }
-
     std::vector<float> prepared = resample_impulse_windowed_sinc(
-        norm_source,
+        mono_samples,
         static_cast<double>(ir_sample_rate),
         target_sr);
     if (prepared.empty()) {
         out_error = "Prepared impulse response is empty.";
         return false;
+    }
+
+    // Sample-rate-invariant unity-energy normalization for real cabinet IRs (> 8 samples)
+    // so peak-normalized 0 dBFS WAV impulses at 44.1 / 48 / 96 kHz produce identical loudness
+    // at any engine sample rate without adding +10..+18 dB of unexpected gain.
+    if (prepared.size() > 8) {
+        double sum_sq = 0.0;
+        for (float s : prepared) {
+            sum_sq += static_cast<double>(s) * static_cast<double>(s);
+        }
+        const double norm_denom = std::sqrt(sum_sq * (target_sr / 48000.0));
+        if (norm_denom > 1.0 && std::isfinite(norm_denom)) {
+            const float inv_energy = static_cast<float>(1.0 / norm_denom);
+            for (float& s : prepared) {
+                s *= inv_energy;
+            }
+        } else if (target_sr != 48000.0 && sum_sq > 0.0) {
+            // Preserve discrete-convolution gain across engine sample rates even for quiet IRs
+            const float dt_scale = static_cast<float>(48000.0 / target_sr);
+            for (float& s : prepared) {
+                s *= dt_scale;
+            }
+        }
     }
 
     auto slot = std::make_unique<ConvolverSlot>();

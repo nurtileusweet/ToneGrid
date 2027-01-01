@@ -335,8 +335,56 @@ std::string serialize_psim_json(const PsimProject& project) {
 
     root["layout"] = std::move(lay);
 
-    return root.dump(2);
+    return root.dump(2, ' ', false, json::error_handler_t::replace);
 }
+
+namespace {
+
+std::string safe_json_str(const nlohmann::json& obj, const char* key, std::string_view fallback) {
+    if (!obj.is_object() || !obj.contains(key)) return std::string(fallback);
+    const auto& v = obj[key];
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_number_integer()) return std::to_string(v.get<long long>());
+    if (v.is_number()) return format_compact_number(v.get<double>());
+    return std::string(fallback);
+}
+
+double safe_json_double(const nlohmann::json& obj, const char* key, double fallback) {
+    if (!obj.is_object() || !obj.contains(key)) return fallback;
+    const auto& v = obj[key];
+    if (v.is_number()) {
+        const double d = v.get<double>();
+        return std::isfinite(d) ? d : fallback;
+    }
+    if (v.is_string()) {
+        double parsed = 0.0;
+        if (parse_engineering_value(v.get<std::string>(), parsed) && std::isfinite(parsed)) {
+            return parsed;
+        }
+    }
+    return fallback;
+}
+
+int safe_json_int(const nlohmann::json& obj, const char* key, int fallback) {
+    if (!obj.is_object() || !obj.contains(key)) return fallback;
+    const auto& v = obj[key];
+    if (v.is_number_integer()) return static_cast<int>(std::clamp<long long>(v.get<long long>(), -10000, 10000));
+    if (v.is_number()) {
+        const double d = v.get<double>();
+        return std::isfinite(d) ? static_cast<int>(std::clamp(d, -10000.0, 10000.0)) : fallback;
+    }
+    return fallback;
+}
+
+bool safe_json_bool(const nlohmann::json& obj, const char* key, bool fallback) {
+    if (!obj.is_object() || !obj.contains(key)) return fallback;
+    const auto& v = obj[key];
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number_integer()) return v.get<long long>() != 0;
+    return fallback;
+}
+
+} // namespace
 
 bool deserialize_psim_json(
     std::string_view json_text,
@@ -350,245 +398,250 @@ bool deserialize_psim_json(
         out_warnings->clear();
     }
 
-    json root;
     try {
-        root = json::parse(json_text.begin(), json_text.end());
-    } catch (const std::exception& e) {
-        out_error = std::string("Invalid JSON: ") + e.what();
-        return false;
-    }
-
-    if (!root.is_object()) {
-        out_error = "Root JSON element must be an object.";
-        return false;
-    }
-
-    PsimProject proj;
-    proj.format_version = root.value("format_version", 2);
-
-    // Parse meta (supports both .psim v2 `meta` object and legacy v1 top-level fields)
-    if (root.contains("meta") && root["meta"].is_object()) {
-        const auto& m = root["meta"];
-        proj.meta.name = m.value("name", "Untitled Pedal");
-        proj.meta.author = m.value("author", "ToneGrid User");
-        proj.meta.date = m.value("date", "2026-01-01");
-        proj.meta.supply_voltage = m.value("supply_voltage", 9.0);
-        proj.meta.input_net = m.value("input_net", "in");
-        proj.meta.output_net = m.value("output_net", "out");
-    } else {
-        proj.meta.name = root.value("name", "Imported Circuit");
-        proj.meta.author = "ToneGrid";
-        proj.meta.supply_voltage = root.value("supply_voltage", 9.0);
-        proj.meta.input_net = root.value("input_node", root.value("input", "in"));
-        proj.meta.output_net = root.value("output_node", root.value("output", "out"));
-    }
-
-    if (!root.contains("components") || !root["components"].is_array()) {
-        out_error = "Project JSON is missing 'components' array.";
-        return false;
-    }
-
-    std::unordered_map<std::string, std::size_t> id_to_idx;
-    for (const auto& cj : root["components"]) {
-        if (!cj.is_object()) continue;
-
-        PsimComponent c;
-        c.id = cj.value("id", "");
-        if (c.id.empty()) {
-            c.id = "X" + std::to_string(proj.components.size() + 1);
-            if (out_warnings != nullptr) {
-                out_warnings->push_back("Component missing 'id'; assigned " + c.id);
-            }
-        }
-        c.type = canonical_component_type(cj.value("type", "R"));
-        c.label = cj.value("label", c.id);
-
-        // Value may be string ("4.7k") or number (4700)
-        if (cj.contains("value")) {
-            if (cj["value"].is_string()) {
-                c.value = cj["value"].get<std::string>();
-            } else if (cj["value"].is_number()) {
-                c.value = format_compact_number(cj["value"].get<double>());
-            }
-        }
-        if (cj.contains("model") && cj["model"].is_string()) {
-            c.model = cj["model"].get<std::string>();
-            if (c.value.empty()) {
-                c.value = c.model;
-            }
-        } else if (c.type == "Diode" || c.type == "OpAmp" || c.type == "BJT" || c.type == "JFET") {
-            c.model = c.value;
+        const json root = json::parse(json_text.begin(), json_text.end());
+        if (!root.is_object()) {
+            out_error = "Root JSON element must be an object.";
+            return false;
         }
 
-        if (c.type == "Pot") {
-            c.pot_taper = cj.value("taper", "linear");
-            c.pot_position = cj.value("position", 0.5);
-        }
-        if (c.type == "BJT") {
-            c.bjt_polarity = cj.value("polarity", "NPN");
+        PsimProject proj;
+        proj.format_version = safe_json_int(root, "format_version", 2);
+
+        // Parse meta (supports both .psim v2 `meta` object and legacy v1 top-level fields)
+        if (root.contains("meta") && root["meta"].is_object()) {
+            const auto& m = root["meta"];
+            proj.meta.name = safe_json_str(m, "name", "Untitled Pedal");
+            proj.meta.author = safe_json_str(m, "author", "ToneGrid User");
+            proj.meta.date = safe_json_str(m, "date", "2026-01-01");
+            proj.meta.supply_voltage = safe_json_double(m, "supply_voltage", 9.0);
+            proj.meta.input_net = safe_json_str(m, "input_net", "in");
+            proj.meta.output_net = safe_json_str(m, "output_net", "out");
+        } else {
+            proj.meta.name = safe_json_str(root, "name", "Imported Circuit");
+            proj.meta.author = "ToneGrid";
+            proj.meta.supply_voltage = safe_json_double(root, "supply_voltage", 9.0);
+            proj.meta.input_net = safe_json_str(root, "input_node", safe_json_str(root, "input", "in"));
+            proj.meta.output_net = safe_json_str(root, "output_node", safe_json_str(root, "output", "out"));
         }
 
-        // Validate engineering value for passives
-        if (c.type == "R" || c.type == "C" || c.type == "Pot") {
-            double parsed = 0.0;
-            if (!parse_engineering_value(c.value, parsed) || !(parsed > 0.0)) {
+        if (!root.contains("components") || !root["components"].is_array()) {
+            out_error = "Project JSON is missing 'components' array.";
+            return false;
+        }
+
+        std::unordered_map<std::string, std::size_t> id_to_idx;
+        for (const auto& cj : root["components"]) {
+            if (!cj.is_object()) continue;
+
+            PsimComponent c;
+            c.id = safe_json_str(cj, "id", "");
+            if (c.id.empty()) {
+                c.id = "X" + std::to_string(proj.components.size() + 1);
                 if (out_warnings != nullptr) {
-                    out_warnings->push_back("Unrecognized value '" + c.value + "' on " + c.id + " (" + c.type + ")");
+                    out_warnings->push_back("Component missing 'id'; assigned " + c.id);
                 }
             }
-        }
+            c.type = canonical_component_type(safe_json_str(cj, "type", "R"));
+            c.label = safe_json_str(cj, "label", c.id);
 
-        c.footprint = cj.value("footprint", "");
-        if (c.footprint.empty()) {
-            c.footprint = infer_default_footprint(c.type, c.value.empty() ? c.model : c.value);
-        }
-
-        // Pins can be an object {"1":"in","2":"out"} or array [{"pin":"1","net":"in"}]
-        if (cj.contains("pins")) {
-            if (cj["pins"].is_object()) {
-                for (auto it = cj["pins"].begin(); it != cj["pins"].end(); ++it) {
-                    if (it.value().is_string()) {
-                        c.pins.push_back(LayoutPinSpec{it.key(), it.value().get<std::string>()});
-                    }
-                }
-            } else if (cj["pins"].is_array()) {
-                for (const auto& pj : cj["pins"]) {
-                    if (pj.is_object()) {
-                        c.pins.push_back(LayoutPinSpec{
-                            pj.value("pin", pj.value("name", "")),
-                            pj.value("net", ""),
-                        });
+            // Value may be string ("4.7k") or number (4700)
+            if (cj.contains("value")) {
+                if (cj["value"].is_string()) {
+                    c.value = cj["value"].get<std::string>();
+                } else if (cj["value"].is_number()) {
+                    const double num_v = cj["value"].get<double>();
+                    if (std::isfinite(num_v)) {
+                        c.value = format_compact_number(num_v);
                     }
                 }
             }
-        }
+            if (cj.contains("model") && cj["model"].is_string()) {
+                c.model = cj["model"].get<std::string>();
+                if (c.value.empty()) {
+                    c.value = c.model;
+                }
+            } else if (c.type == "Diode" || c.type == "OpAmp" || c.type == "BJT" ||
+                       c.type == "JFET" || c.type == "Triode") {
+                c.model = c.value;
+            }
 
-        id_to_idx[c.id] = proj.components.size();
-        proj.components.push_back(std::move(c));
-    }
+            if (c.type == "Pot") {
+                c.pot_taper = safe_json_str(cj, "taper", "linear");
+                c.pot_position = std::clamp(safe_json_double(cj, "position", 0.5), 0.0, 1.0);
+            }
+            if (c.type == "BJT") {
+                c.bjt_polarity = safe_json_str(cj, "polarity", "NPN");
+            }
 
-    // Apply `nets` section if present (merges any net assignments not already in components[].pins)
-    if (root.contains("nets") && root["nets"].is_array()) {
-        for (const auto& nj : root["nets"]) {
-            if (!nj.is_object()) continue;
-            const std::string net_name = nj.value("name", "");
-            if (net_name.empty()) continue;
-            if (nj.contains("pins") && nj["pins"].is_array()) {
-                for (const auto& ref_val : nj["pins"]) {
-                    if (!ref_val.is_string()) continue;
-                    const std::string ref = ref_val.get<std::string>();
-                    const std::size_t dot = ref.find('.');
-                    if (dot == std::string::npos) continue;
-                    const std::string cid = ref.substr(0, dot);
-                    const std::string pname = ref.substr(dot + 1);
-                    auto it = id_to_idx.find(cid);
-                    if (it == id_to_idx.end()) continue;
-                    auto& comp = proj.components[it->second];
-                    bool found_pin = false;
-                    for (auto& existing : comp.pins) {
-                        if (existing.pin_name == pname) {
-                            if (existing.net_name.empty()) existing.net_name = net_name;
-                            found_pin = true;
-                            break;
+            // Validate engineering value for passives
+            if (c.type == "R" || c.type == "C" || c.type == "Pot") {
+                double parsed = 0.0;
+                if (!parse_engineering_value(c.value, parsed) || !(parsed > 0.0)) {
+                    if (out_warnings != nullptr) {
+                        out_warnings->push_back("Unrecognized value '" + c.value + "' on " + c.id + " (" + c.type + ")");
+                    }
+                }
+            }
+
+            c.footprint = safe_json_str(cj, "footprint", "");
+            if (c.footprint.empty()) {
+                c.footprint = infer_default_footprint(c.type, c.value.empty() ? c.model : c.value);
+            }
+
+            // Pins can be an object {"1":"in","2":"out"} or array [{"pin":"1","net":"in"}]
+            if (cj.contains("pins")) {
+                if (cj["pins"].is_object()) {
+                    for (auto it = cj["pins"].begin(); it != cj["pins"].end(); ++it) {
+                        if (it.value().is_string()) {
+                            c.pins.push_back(LayoutPinSpec{it.key(), it.value().get<std::string>()});
                         }
                     }
-                    if (!found_pin) {
-                        comp.pins.push_back(LayoutPinSpec{pname, net_name});
+                } else if (cj["pins"].is_array()) {
+                    for (const auto& pj : cj["pins"]) {
+                        if (pj.is_object()) {
+                            c.pins.push_back(LayoutPinSpec{
+                                safe_json_str(pj, "pin", safe_json_str(pj, "name", "")),
+                                safe_json_str(pj, "net", ""),
+                            });
+                        }
+                    }
+                }
+            }
+
+            id_to_idx[c.id] = proj.components.size();
+            proj.components.push_back(std::move(c));
+        }
+
+        // Apply `nets` section if present (merges any net assignments not already in components[].pins)
+        if (root.contains("nets") && root["nets"].is_array()) {
+            for (const auto& nj : root["nets"]) {
+                if (!nj.is_object()) continue;
+                const std::string net_name = safe_json_str(nj, "name", "");
+                if (net_name.empty()) continue;
+                if (nj.contains("pins") && nj["pins"].is_array()) {
+                    for (const auto& ref_val : nj["pins"]) {
+                        if (!ref_val.is_string()) continue;
+                        const std::string ref = ref_val.get<std::string>();
+                        const std::size_t dot = ref.find('.');
+                        if (dot == std::string::npos) continue;
+                        const std::string cid = ref.substr(0, dot);
+                        const std::string pname = ref.substr(dot + 1);
+                        auto it = id_to_idx.find(cid);
+                        if (it == id_to_idx.end()) continue;
+                        auto& comp = proj.components[it->second];
+                        bool found_pin = false;
+                        for (auto& existing : comp.pins) {
+                            if (existing.pin_name == pname) {
+                                if (existing.net_name.empty()) existing.net_name = net_name;
+                                found_pin = true;
+                                break;
+                            }
+                        }
+                        if (!found_pin) {
+                            comp.pins.push_back(LayoutPinSpec{pname, net_name});
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Check for floating pins / nets warnings
-    if (out_warnings != nullptr) {
-        std::map<std::string, int> net_degree;
-        for (const auto& c : proj.components) {
-            for (const auto& p : c.pins) {
-                if (!p.net_name.empty()) {
-                    ++net_degree[p.net_name];
-                } else {
-                    out_warnings->push_back("Unconnected pin " + c.id + "." + p.pin_name);
+        // Check for floating pins / nets warnings
+        if (out_warnings != nullptr) {
+            std::map<std::string, int> net_degree;
+            for (const auto& c : proj.components) {
+                for (const auto& p : c.pins) {
+                    if (!p.net_name.empty()) {
+                        ++net_degree[p.net_name];
+                    } else {
+                        out_warnings->push_back("Unconnected pin " + c.id + "." + p.pin_name);
+                    }
+                }
+            }
+            for (const auto& [net_name, deg] : net_degree) {
+                if (deg == 1 && net_name != proj.meta.input_net &&
+                    net_name != proj.meta.output_net && net_name != "0" &&
+                    net_name != "GND" && net_name != "vcc") {
+                    out_warnings->push_back("Net '" + net_name + "' has only 1 connected pin (possible open circuit).");
                 }
             }
         }
-        for (const auto& [net_name, deg] : net_degree) {
-            if (deg == 1 && net_name != proj.meta.input_net &&
-                net_name != proj.meta.output_net && net_name != "0" &&
-                net_name != "GND" && net_name != "vcc") {
-                out_warnings->push_back("Net '" + net_name + "' has only 1 connected pin (possible open circuit).");
+
+        rebuild_psim_nets(proj);
+
+        // Parse layout section if present
+        if (root.contains("layout") && root["layout"].is_object()) {
+            const auto& lay = root["layout"];
+            proj.layout.has_layout = safe_json_bool(lay, "has_layout", false);
+            const std::string btype = to_lower_ascii(safe_json_str(lay, "board_type", "breadboard"));
+            proj.layout.board_type = (btype == "stripboard") ? BoardType::Stripboard : BoardType::Breadboard;
+            proj.layout.columns = std::clamp(
+                safe_json_int(lay, "columns", proj.layout.board_type == BoardType::Breadboard ? 30 : 20), 4, 256);
+            proj.layout.rows = std::clamp(
+                safe_json_int(lay, "rows", proj.layout.board_type == BoardType::Breadboard ? Board::kBreadboardRows : 10), 4, 128);
+
+            if (lay.contains("placements") && lay["placements"].is_array()) {
+                for (const auto& pj : lay["placements"]) {
+                    if (!pj.is_object()) continue;
+                    const std::string cid = safe_json_str(pj, "id", "");
+                    auto it = id_to_idx.find(cid);
+                    if (it == id_to_idx.end()) continue;
+                    auto& c = proj.components[it->second];
+                    c.x = safe_json_int(pj, "x", 0);
+                    c.y = safe_json_int(pj, "y", 0);
+                    c.rotation = safe_json_int(pj, "rotation", 0);
+                    c.placed_pins.clear();
+                    if (pj.contains("pins") && pj["pins"].is_array()) {
+                        for (const auto& pp : pj["pins"]) {
+                            if (!pp.is_object()) continue;
+                            c.placed_pins.push_back(PlacedPin{
+                                .pin_name = safe_json_str(pp, "pin", ""),
+                                .net_name = safe_json_str(pp, "net", ""),
+                                .pos = GridPos{.col = safe_json_int(pp, "col", 0), .row = safe_json_int(pp, "row", 0)},
+                            });
+                        }
+                    }
+                }
             }
-        }
-    }
 
-    rebuild_psim_nets(proj);
+            if (lay.contains("track_cuts") && lay["track_cuts"].is_array()) {
+                for (const auto& cj : lay["track_cuts"]) {
+                    if (cj.is_object()) {
+                        proj.layout.track_cuts.push_back(GridPos{safe_json_int(cj, "col", 0), safe_json_int(cj, "row", 0)});
+                    }
+                }
+            }
 
-    // Parse layout section if present
-    if (root.contains("layout") && root["layout"].is_object()) {
-        const auto& lay = root["layout"];
-        proj.layout.has_layout = lay.value("has_layout", false);
-        const std::string btype = to_lower_ascii(lay.value("board_type", "breadboard"));
-        proj.layout.board_type = (btype == "stripboard") ? BoardType::Stripboard : BoardType::Breadboard;
-        proj.layout.columns = lay.value("columns", proj.layout.board_type == BoardType::Breadboard ? 30 : 20);
-        proj.layout.rows = lay.value("rows", proj.layout.board_type == BoardType::Breadboard ? Board::kBreadboardRows : 10);
+            if (lay.contains("jumpers") && lay["jumpers"].is_array()) {
+                for (const auto& jj : lay["jumpers"]) {
+                    if (jj.is_object() && jj.contains("a") && jj["a"].is_object() &&
+                        jj.contains("b") && jj["b"].is_object()) {
+                        proj.layout.jumpers.push_back(Jumper{
+                            .a = GridPos{safe_json_int(jj["a"], "col", 0), safe_json_int(jj["a"], "row", 0)},
+                            .b = GridPos{safe_json_int(jj["b"], "col", 0), safe_json_int(jj["b"], "row", 0)},
+                        });
+                    }
+                }
+            }
 
-        if (lay.contains("placements") && lay["placements"].is_array()) {
-            for (const auto& pj : lay["placements"]) {
-                if (!pj.is_object()) continue;
-                const std::string cid = pj.value("id", "");
-                auto it = id_to_idx.find(cid);
-                if (it == id_to_idx.end()) continue;
-                auto& c = proj.components[it->second];
-                c.x = pj.value("x", 0);
-                c.y = pj.value("y", 0);
-                c.rotation = pj.value("rotation", 0);
-                c.placed_pins.clear();
-                if (pj.contains("pins") && pj["pins"].is_array()) {
-                    for (const auto& pp : pj["pins"]) {
-                        if (!pp.is_object()) continue;
-                        c.placed_pins.push_back(PlacedPin{
-                            .pin_name = pp.value("pin", ""),
-                            .net_name = pp.value("net", ""),
-                            .pos = GridPos{.col = pp.value("col", 0), .row = pp.value("row", 0)},
+            if (lay.contains("terminals") && lay["terminals"].is_array()) {
+                for (const auto& tj : lay["terminals"]) {
+                    if (tj.is_object()) {
+                        proj.layout.terminals.push_back(ExternalTerminal{
+                            .net_name = safe_json_str(tj, "net", ""),
+                            .pos = GridPos{safe_json_int(tj, "col", 0), safe_json_int(tj, "row", 0)},
                         });
                     }
                 }
             }
         }
 
-        if (lay.contains("track_cuts") && lay["track_cuts"].is_array()) {
-            for (const auto& cj : lay["track_cuts"]) {
-                if (cj.is_object()) {
-                    proj.layout.track_cuts.push_back(GridPos{cj.value("col", 0), cj.value("row", 0)});
-                }
-            }
-        }
-
-        if (lay.contains("jumpers") && lay["jumpers"].is_array()) {
-            for (const auto& jj : lay["jumpers"]) {
-                if (jj.is_object() && jj.contains("a") && jj.contains("b")) {
-                    proj.layout.jumpers.push_back(Jumper{
-                        .a = GridPos{jj["a"].value("col", 0), jj["a"].value("row", 0)},
-                        .b = GridPos{jj["b"].value("col", 0), jj["b"].value("row", 0)},
-                    });
-                }
-            }
-        }
-
-        if (lay.contains("terminals") && lay["terminals"].is_array()) {
-            for (const auto& tj : lay["terminals"]) {
-                if (tj.is_object()) {
-                    proj.layout.terminals.push_back(ExternalTerminal{
-                        .net_name = tj.value("net", ""),
-                        .pos = GridPos{tj.value("col", 0), tj.value("row", 0)},
-                    });
-                }
-            }
-        }
+        out_project = std::move(proj);
+        return true;
+    } catch (const std::exception& e) {
+        out_error = std::string("Invalid .psim JSON: ") + e.what();
+        return false;
     }
-
-    out_project = std::move(proj);
-    return true;
 }
 
 std::string psim_to_spice_json(const PsimProject& project) {
@@ -635,7 +688,7 @@ std::string psim_to_spice_json(const PsimProject& project) {
         comps.push_back(std::move(cj));
     }
     root["components"] = std::move(comps);
-    return root.dump(2);
+    return root.dump(2, ' ', false, json::error_handler_t::replace);
 }
 
 LayoutNetlist psim_to_layout_netlist(const PsimProject& project) {
