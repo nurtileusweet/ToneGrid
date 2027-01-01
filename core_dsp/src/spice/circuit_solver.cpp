@@ -1130,7 +1130,8 @@ struct CircuitSolver::Impl {
         }
 
         // Back-substitute exact linear nodes: x_L = y_L - K * x_N.
-        schur_x_L.noalias() = schur_y_L - schur_K * schur_x_N;
+        schur_x_L = schur_y_L;
+        schur_x_L.noalias() -= schur_K * schur_x_N;
         for (Eigen::Index r = 0; r < nL; ++r) {
             solution(lin_indices[static_cast<std::size_t>(r)]) = schur_x_L(r);
         }

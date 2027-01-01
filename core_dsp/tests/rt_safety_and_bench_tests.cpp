@@ -360,9 +360,10 @@ int main() {
 
             // Warmup + strict zero-malloc check per preset (including live knob motion!)
             std::copy_n(test_sig.data() + 200 * kBlock, kBlock, work.data());
+            const bool has_pots = !proc.info().pots.empty();
             {
                 ScopedRtNoAllocGuard guard;
-                if (proc.info().pots.size() > 0) {
+                if (has_pots) {
                     proc.set_pot_position(0, 0.62f);
                 }
                 proc.process_mono_in_place(work.data(), kBlock, kSr);
