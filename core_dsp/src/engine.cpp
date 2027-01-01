@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
-#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
-#include <pmmintrin.h>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#define TONEGRID_HAS_SSE_CSR 1
+#elif defined(__x86_64__) || defined(__SSE2__)
 #include <xmmintrin.h>
+#define TONEGRID_HAS_SSE_CSR 1
 #endif
 
 namespace tonegrid::dsp {
@@ -15,13 +18,13 @@ namespace {
 // RAII guard enabling Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ) on the audio callback thread
 // so IIR filters, oversamplers, NAM neural layers, and FFT tails never trigger x86 subnormal CPU spikes.
 struct ScopedDenormalDisabler {
-#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
+#if defined(TONEGRID_HAS_SSE_CSR)
     unsigned int prev_csr = 0;
-    ScopedDenormalDisabler() noexcept : prev_csr(_MM_GET_CSR()) {
-        _MM_SET_CSR(prev_csr | 0x8040U);
+    ScopedDenormalDisabler() noexcept : prev_csr(_mm_getcsr()) {
+        _mm_setcsr(prev_csr | 0x8040U);
     }
     ~ScopedDenormalDisabler() noexcept {
-        _MM_SET_CSR(prev_csr);
+        _mm_setcsr(prev_csr);
     }
 #else
     ScopedDenormalDisabler() noexcept = default;
