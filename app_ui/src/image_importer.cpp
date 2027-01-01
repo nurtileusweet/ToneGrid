@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 #include "json.hpp"

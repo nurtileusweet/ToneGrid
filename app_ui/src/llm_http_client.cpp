@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <exception>
 #include <vector>
 
 #include "json.hpp"

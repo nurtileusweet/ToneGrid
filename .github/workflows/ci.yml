@@ -40,6 +40,14 @@ jobs:
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Configure, Build & Run All Tests (Release /MT)
+      - name: Configure CMake (Release /MT)
         shell: cmd
-        run: cmake --preset windows-release && cmake --build --preset windows-release && ctest --test-dir build\release -V --output-on-failure
+        run: cmake --preset windows-release
+
+      - name: Build All Targets (Release /MT)
+        shell: cmd
+        run: cmake --build --preset windows-release
+
+      - name: Run All CTest Suites (DSP, SPICE, Zero-Malloc, Fuzz, 26-Preset Bench, Layout)
+        shell: cmd
+        run: ctest --test-dir build\release -V --output-on-failure

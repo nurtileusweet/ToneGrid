@@ -1,15 +1,27 @@
 #include "app_platform.hpp"
 
 #include <windows.h>
+#include <objbase.h>
 #include <wincrypt.h>
 #include <shlobj.h>
+#include <knownfolders.h>
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4091)
+#endif
 #include <dbghelp.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <cwchar>
+#include <exception>
 #include <fstream>
 #include <mutex>
+#include <vector>
 
 #include "json.hpp"
 #include "tonegrid_version.hpp"
