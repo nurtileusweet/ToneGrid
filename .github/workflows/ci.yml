@@ -45,9 +45,27 @@ jobs:
         run: cmake --preset windows-release
 
       - name: Build All Targets (Release /MT)
-        shell: cmd
-        run: cmake --build --preset windows-release
+        shell: pwsh
+        run: |
+          $out = & cmake --build --preset windows-release 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host "$_" }
+          if ($code -ne 0) {
+            $errs = $out | Where-Object { "$_" -match "error |FAILED|fatal |LNK" } | Select-Object -First 8
+            foreach ($e in $errs) { Write-Host "::error::$e" }
+            exit $code
+          }
 
       - name: Run All CTest Suites (DSP, SPICE, Zero-Malloc, Fuzz, 26-Preset Bench, Layout)
-        shell: cmd
-        run: ctest --test-dir build\release -V --output-on-failure
+        shell: pwsh
+        run: |
+          $out = & ctest --test-dir build/release -V --output-on-failure 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host "$_" }
+          $bench = $out | Where-Object { "$_" -match "ALL .* PRESETS PASS|100% tests passed" } | Select-Object -First 5
+          foreach ($b in $bench) { Write-Host "::notice::$b" }
+          if ($code -ne 0) {
+            $errs = $out | Where-Object { "$_" -match "FAIL|FATAL|Failed|Exception" } | Select-Object -First 8
+            foreach ($e in $errs) { Write-Host "::error::$e" }
+            exit $code
+          }
