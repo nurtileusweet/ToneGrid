@@ -109,6 +109,475 @@ double stripboard_row_cost(
     return cost;
 }
 
+// Helper: canonical DIP-8 pin placement on Stripboard (4 rows x 4 cols:
+//   Left  col (side=0, dc=0): Pin 1 (dr=0), Pin 2 (dr=1), Pin 3 (dr=2), Pin 4 (dr=3)
+//   Right col (side=1, dc=3): Pin 8 (dr=0), Pin 7 (dr=1), Pin 6 (dr=2), Pin 5 (dr=3)
+std::pair<int, int> dip8_stripboard_side_row(
+    const std::string& comp_id,
+    const std::string& value_label,
+    const std::string& pin_name,
+    std::size_t pin_idx) {
+    if (pin_name == "1") return {0, 0};
+    if (pin_name == "2") return {0, 1};
+    if (pin_name == "3") return {0, 2};
+    if (pin_name == "4") return {0, 3};
+    if (pin_name == "5") return {1, 3};
+    if (pin_name == "6") return {1, 2};
+    if (pin_name == "7") return {1, 1};
+    if (pin_name == "8") return {1, 0};
+
+    std::string model = value_label;
+    for (char& ch : model) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    const bool is_lm386 = (model.find("386") != std::string::npos);
+    const bool is_single = (model.find("741") != std::string::npos ||
+                            model.find("308") != std::string::npos ||
+                            model.find("071") != std::string::npos);
+    const bool is_ch_b = (!comp_id.empty() && (comp_id.back() == 'B' || comp_id.back() == 'b'));
+
+    if (is_lm386) {
+        if (pin_name == "in_neg") return {0, 1}; // Pin 2
+        if (pin_name == "in_pos") return {0, 2}; // Pin 3
+        if (pin_name == "out")    return {1, 3}; // Pin 5
+    } else if (is_single) {
+        if (pin_name == "in_neg") return {0, 1}; // Pin 2
+        if (pin_name == "in_pos") return {0, 2}; // Pin 3
+        if (pin_name == "out")    return {1, 2}; // Pin 6
+    } else if (is_ch_b) {
+        if (pin_name == "in_pos") return {1, 3}; // Pin 5
+        if (pin_name == "in_neg") return {1, 2}; // Pin 6
+        if (pin_name == "out")    return {1, 1}; // Pin 7
+    } else {
+        if (pin_name == "out")    return {0, 0}; // Pin 1
+        if (pin_name == "in_neg") return {0, 1}; // Pin 2
+        if (pin_name == "in_pos") return {0, 2}; // Pin 3
+    }
+    if (pin_idx < 4) return {0, static_cast<int>(pin_idx)};
+    return {1, std::max(0, 7 - static_cast<int>(pin_idx))};
+}
+
+// Builds a real Vero/Stripboard layout with true 4x4 DIP-8 IC sockets (pins 1-4 left, 8-5 right,
+// track cuts right underneath the chip) + 2D vertical column-stacking for compact 1590B/1590BB size!
+bool build_stripboard_real_dip8(
+    const LayoutNetlist& netlist,
+    int col_spacing,
+    int min_columns,
+    int min_rows,
+    const std::string& label,
+    LayoutCandidate& out_candidate) {
+    auto canonical_net = [](const std::string& n) -> std::string {
+        if (is_ground_net(n)) return "0";
+        if (is_vcc_net(n)) return "vcc";
+        return n;
+    };
+
+    std::vector<std::size_t> ic_indices;
+    for (std::size_t i = 0; i < netlist.components.size(); ++i) {
+        const auto& c = netlist.components[i];
+        if (c.type == "OpAmp" || c.type == "IC") {
+            ic_indices.push_back(i);
+        }
+    }
+    if (ic_indices.empty()) return false;
+
+    const int ic_rows = static_cast<int>(ic_indices.size()) * 4;
+    const int c_ic_left = 7;              // Cols 1..6 = left of IC; Col 7 = Pins 1..4
+    const int c_ic_cut = c_ic_left + 1;   // Col 8 = track cuts under DIP-8
+    const int c_ic_right = c_ic_left + 3; // Col 10 = Pins 8..5; Cols 11..end = right of IC
+    const int work_cols = std::max(38, static_cast<int>(netlist.components.size()) + 16);
+
+    struct CopperSeg {
+        int row = 0;
+        int col_lo = 0;
+        int col_hi = 0;
+    };
+    std::unordered_map<std::string, std::vector<CopperSeg>> net_segs;
+    std::vector<GridPos> cuts;
+    std::vector<PlacedComponent> placed_ics;
+
+    // 1. Place each DIP-8 IC on 4 consecutive rows with track cuts separating left & right pins
+    for (std::size_t k = 0; k < ic_indices.size(); ++k) {
+        const auto& spec = netlist.components[ic_indices[k]];
+        const int r0 = static_cast<int>(k) * 4;
+        std::string left_net[4];
+        std::string right_net[4];
+
+        PlacedComponent pc{.id = spec.id, .type = spec.type, .value_label = spec.value_label, .pins = {}};
+        for (std::size_t pi = 0; pi < spec.pins.size(); ++pi) {
+            const auto [side, dr] = dip8_stripboard_side_row(spec.id, spec.value_label, spec.pins[pi].pin_name, pi);
+            const int r = r0 + dr;
+            const int col = (side == 0) ? c_ic_left : c_ic_right;
+            const std::string cnet = canonical_net(spec.pins[pi].net_name);
+            if (side == 0) left_net[dr] = cnet;
+            else right_net[dr] = cnet;
+            pc.pins.push_back({spec.pins[pi].pin_name, spec.pins[pi].net_name, {col, r}});
+        }
+        placed_ics.push_back(std::move(pc));
+
+        for (int dr = 0; dr < 4; ++dr) {
+            const int r = r0 + dr;
+            if (!left_net[dr].empty() && left_net[dr] == right_net[dr]) {
+                // Same net on opposite pins (e.g. GND on Pin 4 & Pin 5) -> no cut needed!
+                net_segs[left_net[dr]].push_back({r, 0, work_cols - 1});
+            } else {
+                cuts.push_back({c_ic_cut, r});
+                if (!left_net[dr].empty()) {
+                    net_segs[left_net[dr]].push_back({r, 0, c_ic_left});
+                }
+                if (!right_net[dr].empty()) {
+                    net_segs[right_net[dr]].push_back({r, c_ic_cut + 1, work_cols - 1});
+                }
+            }
+        }
+    }
+
+    // 2. Allocate remaining non-IC nets onto rows below the IC block
+    const auto all_nets = collect_all_nets(netlist);
+    int total_rows = ic_rows;
+    for (const auto& raw_n : all_nets) {
+        const std::string cnet = canonical_net(raw_n);
+        if (!net_segs.contains(cnet)) {
+            net_segs[cnet].push_back({total_rows, 0, work_cols - 1});
+            ++total_rows;
+        }
+    }
+    total_rows = std::max(total_rows, min_rows);
+
+    // 2D hole occupancy & vertical interval tracking
+    std::vector<std::vector<bool>> hole_used(
+        static_cast<std::size_t>(total_rows), std::vector<bool>(static_cast<std::size_t>(work_cols), false));
+    std::unordered_map<int, std::vector<std::pair<int, int>>> col_intervals;
+    auto occupy_iv = [&](int col, int r_lo, int r_hi) {
+        col_intervals[col].push_back({r_lo, r_hi});
+    };
+    auto iv_free = [&](int col, int r_lo, int r_hi) -> bool {
+        auto it = col_intervals.find(col);
+        if (it == col_intervals.end()) return true;
+        for (const auto& [a, b] : it->second) {
+            if (!(r_hi < a || r_lo > b)) return false;
+        }
+        return true;
+    };
+
+    // Reserve IC body footprint (cols c_ic_left .. c_ic_right on rows 0..ic_rows-1) and cuts
+    for (int c = c_ic_left; c <= c_ic_right; ++c) {
+        occupy_iv(c, 0, ic_rows - 1);
+        for (int r = 0; r < ic_rows; ++r) {
+            hole_used[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = true;
+        }
+    }
+    for (const auto& cut : cuts) {
+        hole_used[static_cast<std::size_t>(cut.row)][static_cast<std::size_t>(cut.col)] = true;
+    }
+
+    // 3. Bridge any net that owns 2+ separate IC segments via vertical jumpers
+    std::vector<Jumper> jumpers;
+    for (const auto& [cnet, segs] : net_segs) {
+        if (segs.size() < 2) continue;
+        const auto& base = segs[0];
+        for (std::size_t s = 1; s < segs.size(); ++s) {
+            const auto& seg = segs[s];
+            const int lo = std::max(1, std::max(base.col_lo, seg.col_lo));
+            const int hi = std::min(work_cols - 2, std::min(base.col_hi, seg.col_hi));
+            // Prefer a jumper column right next to the DIP-8 IC (never at the far right edge work_cols-2!)
+            int jcol = -1;
+            const int target_c = (lo > c_ic_cut) ? (c_ic_right + 1) : (c_ic_left - 1);
+            int best_d = std::numeric_limits<int>::max();
+            for (int c = lo; c <= hi; ++c) {
+                if (c >= c_ic_left && c <= c_ic_right) continue;
+                if (!hole_used[static_cast<std::size_t>(base.row)][static_cast<std::size_t>(c)] &&
+                    !hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(c)]) {
+                    const int d = std::abs(c - target_c);
+                    if (d < best_d) {
+                        best_d = d;
+                        jcol = c;
+                    }
+                }
+            }
+            if (jcol >= 0) {
+                hole_used[static_cast<std::size_t>(base.row)][static_cast<std::size_t>(jcol)] = true;
+                hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(jcol)] = true;
+                occupy_iv(jcol, std::min(base.row, seg.row), std::max(base.row, seg.row));
+                jumpers.push_back({{jcol, base.row}, {jcol, seg.row}});
+            } else {
+                // Opposite sides of IC cut: diagonal jumper from closest free hole of each segment
+                int ca = -1, cb = -1;
+                for (int c = std::min(work_cols - 2, base.col_hi); c >= std::max(1, base.col_lo); --c) {
+                    if (!hole_used[static_cast<std::size_t>(base.row)][static_cast<std::size_t>(c)]) { ca = c; break; }
+                }
+                for (int c = std::max(1, seg.col_lo); c <= std::min(work_cols - 2, seg.col_hi); ++c) {
+                    if (!hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(c)]) { cb = c; break; }
+                }
+                if (ca < 0 || cb < 0) return false;
+                hole_used[static_cast<std::size_t>(base.row)][static_cast<std::size_t>(ca)] = true;
+                hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(cb)] = true;
+                jumpers.push_back({{ca, base.row}, {cb, seg.row}});
+            }
+        }
+    }
+
+    // 4. Order non-IC components and pack them tightly using 2D vertical column-stacking!
+    std::vector<PlacedComponent> placed_others;
+    const int step_c = std::max(1, col_spacing);
+    for (std::size_t idx = 0; idx < netlist.components.size(); ++idx) {
+        const auto& spec = netlist.components[idx];
+        if (spec.type == "OpAmp" || spec.type == "IC") continue;
+
+        // Try to place all pins of `spec` in a single column (or 2 adjacent cols if duplicate row)
+        int best_col = -1;
+        std::vector<GridPos> chosen_pins;
+
+        // Build preferred column search order: left of IC (6..2) if touching left-only net, else compact from left to right
+        bool prefers_left = false;
+        bool prefers_right = false;
+        for (const auto& p : spec.pins) {
+            const auto& segs = net_segs[canonical_net(p.net_name)];
+            if (segs.size() == 1 && segs[0].col_hi <= c_ic_left) prefers_left = true;
+            if (segs.size() == 1 && segs[0].col_lo > c_ic_cut) prefers_right = true;
+        }
+
+        std::vector<int> candidate_cols;
+        if (prefers_left && !prefers_right) {
+            for (int c = c_ic_left - 1; c >= 1; c -= step_c) candidate_cols.push_back(c);
+        } else if (prefers_right && !prefers_left) {
+            for (int c = c_ic_right + 1; c < work_cols - 2; c += step_c) candidate_cols.push_back(c);
+        } else {
+            for (int c = c_ic_right + 1; c < work_cols - 2; c += step_c) candidate_cols.push_back(c);
+            for (int c = c_ic_left - 1; c >= 1; c -= step_c) candidate_cols.push_back(c);
+        }
+
+        for (int c : candidate_cols) {
+            std::unordered_map<int, int> dup_row;
+            std::vector<GridPos> trial;
+            int r_lo = std::numeric_limits<int>::max();
+            int r_hi = std::numeric_limits<int>::min();
+            bool ok = true;
+            for (const auto& p : spec.pins) {
+                const auto& segs = net_segs[canonical_net(p.net_name)];
+                int matched_row = -1;
+                for (const auto& seg : segs) {
+                    const int dc = dup_row[seg.row];
+                    const int pc_col = c + dc;
+                    if (pc_col >= seg.col_lo && pc_col <= seg.col_hi &&
+                        pc_col >= 1 && pc_col < work_cols - 1 &&
+                        !hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(pc_col)]) {
+                        matched_row = seg.row;
+                        dup_row[seg.row] = dc + 1;
+                        trial.push_back({pc_col, matched_row});
+                        r_lo = std::min(r_lo, matched_row);
+                        r_hi = std::max(r_hi, matched_row);
+                        break;
+                    }
+                }
+                if (matched_row < 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                int max_w = 1;
+                for (const auto& tp : trial) max_w = std::max(max_w, tp.col - c + 1);
+                for (int w = 0; w < max_w; ++w) {
+                    if (!iv_free(c + w, r_lo, r_hi)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    best_col = c;
+                    chosen_pins = std::move(trial);
+                    for (int w = 0; w < max_w; ++w) occupy_iv(c + w, r_lo, r_hi);
+                    break;
+                }
+            }
+        }
+
+        // Cross-IC fallback: pin A on left-only IC segment and pin B on right-only IC segment -> bridge cleanly!
+        if (best_col < 0) {
+            chosen_pins.clear();
+            for (const auto& p : spec.pins) {
+                const auto& segs = net_segs[canonical_net(p.net_name)];
+                bool found = false;
+                for (const auto& seg : segs) {
+                    const bool scan_from_right = (seg.col_hi <= c_ic_left);
+                    for (int c = (scan_from_right ? std::min(work_cols - 2, seg.col_hi) : std::max(1, seg.col_lo));
+                         scan_from_right ? (c >= std::max(1, seg.col_lo)) : (c <= std::min(work_cols - 2, seg.col_hi));
+                         c += (scan_from_right ? -1 : 1)) {
+                        if (!hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(c)]) {
+                            chosen_pins.push_back({c, seg.row});
+                            hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(c)] = true;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (!found) return false;
+            }
+        } else {
+            for (const auto& hp : chosen_pins) {
+                hole_used[static_cast<std::size_t>(hp.row)][static_cast<std::size_t>(hp.col)] = true;
+            }
+        }
+
+        PlacedComponent placed{.id = spec.id, .type = spec.type, .value_label = spec.value_label, .pins = {}};
+        for (std::size_t pi = 0; pi < spec.pins.size(); ++pi) {
+            placed.pins.push_back({spec.pins[pi].pin_name, spec.pins[pi].net_name, chosen_pins[pi]});
+        }
+        placed_others.push_back(std::move(placed));
+    }
+
+    // 5. Place external terminals right next to the actual component bounding box (zero wasted columns!)
+    int core_min_c = work_cols, core_max_c = 0;
+    for (const auto& ic : placed_ics) for (const auto& p : ic.pins) { core_min_c = std::min(core_min_c, p.pos.col); core_max_c = std::max(core_max_c, p.pos.col); }
+    for (const auto& co : placed_others) for (const auto& p : co.pins) { core_min_c = std::min(core_min_c, p.pos.col); core_max_c = std::max(core_max_c, p.pos.col); }
+    for (const auto& j : jumpers) { core_min_c = std::min({core_min_c, j.a.col, j.b.col}); core_max_c = std::max({core_max_c, j.a.col, j.b.col}); }
+    for (const auto& cut : cuts) { core_min_c = std::min(core_min_c, cut.col); core_max_c = std::max(core_max_c, cut.col); }
+
+    std::vector<ExternalTerminal> terms;
+    for (const auto& ext : netlist.external_nets) {
+        const auto& segs = net_segs[canonical_net(ext)];
+        if (segs.empty()) return false;
+        const bool right_side = (ext == "out");
+        const int target_c = right_side ? std::min(work_cols - 2, core_max_c + 1) : std::max(0, core_min_c - 1);
+        int best_c = -1;
+        int best_r = -1;
+        int best_d = std::numeric_limits<int>::max();
+        for (const auto& seg : segs) {
+            for (int c = std::max(0, seg.col_lo); c <= std::min(work_cols - 2, seg.col_hi); ++c) {
+                if (!hole_used[static_cast<std::size_t>(seg.row)][static_cast<std::size_t>(c)]) {
+                    const int d = std::abs(c - target_c);
+                    if (d < best_d) {
+                        best_d = d;
+                        best_c = c;
+                        best_r = seg.row;
+                    }
+                }
+            }
+        }
+        if (best_c < 0) return false;
+        hole_used[static_cast<std::size_t>(best_r)][static_cast<std::size_t>(best_c)] = true;
+        terms.push_back({ext, {best_c, best_r}});
+    }
+
+    // 6. Compress non-IC rows (r >= ic_rows) by merging non-overlapping left/right nets with track cuts!
+    std::vector<int> row_remap(static_cast<std::size_t>(total_rows));
+    std::iota(row_remap.begin(), row_remap.end(), 0);
+
+    if (total_rows > ic_rows + 2) {
+        std::vector<int> r_min_c(static_cast<std::size_t>(total_rows), work_cols);
+        std::vector<int> r_max_c(static_cast<std::size_t>(total_rows), -1);
+        std::vector<bool> r_keep_uncut(static_cast<std::size_t>(total_rows), false);
+        auto mark_r = [&](int r, int c) {
+            if (r >= 0 && r < total_rows) {
+                r_min_c[static_cast<std::size_t>(r)] = std::min(r_min_c[static_cast<std::size_t>(r)], c);
+                r_max_c[static_cast<std::size_t>(r)] = std::max(r_max_c[static_cast<std::size_t>(r)], c);
+            }
+        };
+        for (const auto& co : placed_others) for (const auto& p : co.pins) mark_r(p.pos.row, p.pos.col);
+        for (const auto& j : jumpers) { mark_r(j.a.row, j.a.col); mark_r(j.b.row, j.b.col); }
+        for (const auto& t : terms) mark_r(t.pos.row, t.pos.col);
+        for (const auto& [cnet, segs] : net_segs) {
+            if (cnet == "0" || cnet == "vcc") {
+                for (const auto& s : segs) {
+                    if (s.row >= 0 && s.row < total_rows) r_keep_uncut[static_cast<std::size_t>(s.row)] = true;
+                }
+            }
+        }
+
+        struct NonIcSeg { int min_c; int max_c; bool uncut; };
+        std::vector<std::vector<NonIcSeg>> packed_non_ic;
+
+        for (int r = ic_rows; r < total_rows; ++r) {
+            const int lo = r_min_c[static_cast<std::size_t>(r)];
+            const int hi = r_max_c[static_cast<std::size_t>(r)];
+            if (hi < lo) {
+                // Completely unused row: map out
+                row_remap[static_cast<std::size_t>(r)] = -1;
+                continue;
+            }
+            const bool uncut = r_keep_uncut[static_cast<std::size_t>(r)];
+            int target_pr = -1;
+            if (!uncut) {
+                for (std::size_t pr = 0; pr < packed_non_ic.size(); ++pr) {
+                    bool fits = true;
+                    for (const auto& seg : packed_non_ic[pr]) {
+                        if (seg.uncut || !(hi + 2 <= seg.min_c || seg.max_c + 2 <= lo)) {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if (fits) {
+                        target_pr = static_cast<int>(pr);
+                        break;
+                    }
+                }
+            }
+            if (target_pr >= 0) {
+                row_remap[static_cast<std::size_t>(r)] = ic_rows + target_pr;
+                packed_non_ic[static_cast<std::size_t>(target_pr)].push_back({lo, hi, uncut});
+            } else {
+                row_remap[static_cast<std::size_t>(r)] = ic_rows + static_cast<int>(packed_non_ic.size());
+                packed_non_ic.push_back({{lo, hi, uncut}});
+            }
+        }
+
+        for (std::size_t pr = 0; pr < packed_non_ic.size(); ++pr) {
+            auto& segs = packed_non_ic[pr];
+            if (segs.size() < 2) continue;
+            std::sort(segs.begin(), segs.end(), [](const NonIcSeg& a, const NonIcSeg& b) {
+                return a.min_c < b.min_c;
+            });
+            for (std::size_t s = 0; s + 1 < segs.size(); ++s) {
+                const int cut_c = (segs[s].max_c + segs[s + 1].min_c) / 2;
+                cuts.push_back({cut_c, ic_rows + static_cast<int>(pr)});
+            }
+        }
+        total_rows = std::max(ic_rows + static_cast<int>(packed_non_ic.size()), min_rows);
+    }
+
+    auto map_r = [&](int r) -> int {
+        if (r < 0 || r >= static_cast<int>(row_remap.size()) || row_remap[static_cast<std::size_t>(r)] < 0) return r;
+        return row_remap[static_cast<std::size_t>(r)];
+    };
+
+    // 7. Tighten bounding box (shift left to remove unused left margin, trim unused right margin!)
+    int min_c = core_min_c, max_c = core_max_c;
+    for (const auto& t : terms) {
+        min_c = std::min(min_c, t.pos.col);
+        max_c = std::max(max_c, t.pos.col);
+    }
+
+    const int shift_c = std::max(0, min_c - 1);
+    const int final_cols = std::max({8, max_c - shift_c + 2, min_columns});
+    Board board = Board::create_stripboard(final_cols, std::max(4, total_rows));
+    for (const auto& cut : cuts) {
+        const int nr = (cut.row < ic_rows) ? cut.row : cut.row;
+        board.add_track_cut({cut.col - shift_c, nr});
+    }
+    for (const auto& j : jumpers) board.add_jumper({j.a.col - shift_c, map_r(j.a.row)}, {j.b.col - shift_c, map_r(j.b.row)});
+    for (auto t : terms) { t.pos.col -= shift_c; t.pos.row = map_r(t.pos.row); board.add_terminal(std::move(t)); }
+    for (auto ic : placed_ics) {
+        for (auto& p : ic.pins) { p.pos.col -= shift_c; p.pos.row = map_r(p.pos.row); }
+        board.add_component(std::move(ic));
+    }
+    for (auto co : placed_others) {
+        for (auto& p : co.pins) { p.pos.col -= shift_c; p.pos.row = map_r(p.pos.row); }
+        board.add_component(std::move(co));
+    }
+
+    ValidationResult val = validate_layout(board, netlist);
+    if (!val.valid) return false;
+
+    out_candidate = LayoutCandidate{
+        .variant_label = label,
+        .board = std::move(board),
+        .validation = std::move(val),
+        .metrics = {},
+    };
+    out_candidate.metrics = evaluate_board_metrics(out_candidate.board);
+    return true;
+}
+
 // Builds a validated enclosure-ready Stripboard layout using SA row optimization +
 // TRUE 2D VERTICAL COLUMN-STACKING (components with non-overlapping row spans share columns,
 // yielding compact square-ish boards that fit real 1590B / 1590BB pedal enclosures!).
@@ -312,8 +781,8 @@ bool build_stripboard_variant(
         pending_comps.push_back(std::move(pc));
     }
 
-    // Place "out" terminal on the right edge of the circuit
-    int cur_col = max_used_board_col + 2;
+    // Place "out" terminal cleanly right next to the rightmost component (zero wasted empty columns!)
+    int cur_col = max_used_board_col + 1;
     for (const auto& ext : netlist.external_nets) {
         if (ext == "out") {
             const int r = net_to_row.at(ext);
@@ -997,20 +1466,20 @@ std::vector<LayoutCandidate> auto_route_netlist(
         std::vector<StripConfig> configs;
         switch (options.stripboard_style) {
         case StripboardStyle::Pedal1590B:
-            configs.push_back({"1590B Pedal (Compact Square)", true, 12, 1, options.min_columns, options.min_rows, 0});
+            configs.push_back({"1590B Pedal (Real DIP-8 + Compact)", true, 9, 1, options.min_columns, options.min_rows, 0});
             break;
         case StripboardStyle::Pedal1590BB:
             configs.push_back({"1590BB Pedal (0 Cuts, Stacked)", false, 0, 1, options.min_columns, options.min_rows, 101});
             break;
         case StripboardStyle::CompactCuts:
-            configs.push_back({"Mini (Max Cuts + Stacked)", true, 8, 1, options.min_columns, options.min_rows, 202});
+            configs.push_back({"Mini (Max Cuts + Stacked)", true, 6, 1, options.min_columns, options.min_rows, 202});
             break;
         case StripboardStyle::SpacedEasy:
             configs.push_back({"Easy-Solder (Spaced x2)", false, 0, 2, options.min_columns, options.min_rows, 303});
             break;
         case StripboardStyle::Auto:
         default:
-            configs.push_back({"1590B Pedal (Compact Square)", true, 12, 1, options.min_columns, options.min_rows, 0});
+            configs.push_back({"1590B Pedal (Real DIP-8 + Compact)", true, 9, 1, options.min_columns, options.min_rows, 0});
             configs.push_back({"1590BB Pedal (0 Cuts, Stacked)", false, 0, 1, options.min_columns, options.min_rows, 101});
             configs.push_back({"Easy-Solder (Spaced x2)", false, 0, 2, options.min_columns, options.min_rows, 202});
             break;
@@ -1018,6 +1487,18 @@ std::vector<LayoutCandidate> auto_route_netlist(
 
         for (const auto& cfg : configs) {
             LayoutCandidate cand;
+            // When track cuts are allowed and circuit has DIP-8 ICs, prefer true 4x4 DIP-8 Vero placement!
+            if (cfg.pack_cuts &&
+                build_stripboard_real_dip8(
+                    netlist,
+                    cfg.col_spacing,
+                    cfg.min_cols,
+                    cfg.min_rows,
+                    cfg.name,
+                    cand)) {
+                candidates.push_back(std::move(cand));
+                continue;
+            }
             if (build_stripboard_variant(
                     netlist,
                     options.sa_iterations,

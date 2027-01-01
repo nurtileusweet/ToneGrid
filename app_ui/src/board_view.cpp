@@ -745,6 +745,41 @@ CanvasEditResult draw_interactive_board_canvas(
                     cy = 0.5f * (b0.y + b1.y);
                     min_y = std::min(min_y, tl.y);
                     max_y = std::max(max_y, br.y);
+                } else if (board.type() == layout::BoardType::Stripboard && !comp.pins.empty()) {
+                    // Check if DIP-8 spans 3 columns horizontally (vertical Vero DIP-8: pins 1-4 left, 8-5 right)
+                    int min_col = 100000, max_col = -100000, min_row = 100000, max_row = -100000;
+                    for (const auto& pin : comp.pins) {
+                        min_col = std::min(min_col, pin.pos.col);
+                        max_col = std::max(max_col, pin.pos.col);
+                        min_row = std::min(min_row, pin.pos.row);
+                        max_row = std::max(max_row, pin.pos.row);
+                    }
+                    if (max_col - min_col >= 2 && max_row - min_row <= 4) {
+                        const int r_end = std::max(max_row, min_row + 3);
+                        const ImVec2 tl = grid_to_screen(board_origin, {min_col, min_row}, board.type(), cell_pitch);
+                        const ImVec2 br = grid_to_screen(board_origin, {max_col, r_end}, board.type(), cell_pitch);
+                        b0 = ImVec2(tl.x + cell_pitch * 0.30f, tl.y - cell_pitch * 0.22f);
+                        b1 = ImVec2(br.x - cell_pitch * 0.30f, br.y + cell_pitch * 0.22f);
+                        for (int dr = 0; dr < 4; ++dr) {
+                            const ImVec2 pl = grid_to_screen(board_origin, {min_col, min_row + dr}, board.type(), cell_pitch);
+                            const ImVec2 pr = grid_to_screen(board_origin, {max_col, min_row + dr}, board.type(), cell_pitch);
+                            dl->AddLine(pl, ImVec2(b0.x, pl.y), IM_COL32(198, 206, 220, 255), 3.2f * viewport.zoom);
+                            dl->AddLine(pr, ImVec2(b1.x, pr.y), IM_COL32(198, 206, 220, 255), 3.2f * viewport.zoom);
+                        }
+                        cx = 0.5f * (b0.x + b1.x);
+                        cy = 0.5f * (b0.y + b1.y);
+                        min_y = std::min(min_y, b0.y);
+                        max_y = std::max(max_y, b1.y);
+                    } else {
+                        const float pad_x = 22.0f * viewport.zoom;
+                        const float pad_y = 14.0f * viewport.zoom;
+                        b0 = ImVec2(cx - pad_x, cy - pad_y);
+                        b1 = ImVec2(cx + pad_x, cy + pad_y);
+                        for (const auto& pt : pts) {
+                            dl->AddLine(pt, ImVec2(std::clamp(pt.x, b0.x, b1.x), std::clamp(pt.y, b0.y, b1.y)),
+                                        IM_COL32(204, 210, 222, 255), 3.4f * viewport.zoom);
+                        }
+                    }
                 } else {
                     const float pad_x = (pts.size() >= 6) ? (4.0f * viewport.zoom) : (22.0f * viewport.zoom);
                     const float pad_y = (pts.size() >= 6) ? (3.0f * viewport.zoom) : (14.0f * viewport.zoom);

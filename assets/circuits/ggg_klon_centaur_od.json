@@ -10,7 +10,10 @@
     {"id": "R2", "type": "R", "value": "10k", "pins": {"a": "n_in1", "b": "n_in_op"}},
     {"id": "R3", "type": "R", "value": "100k", "pins": {"a": "n_in_op", "b": "0"}},
 
-    {"id": "U1A", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "n_in_op", "in_neg": "n_fb1", "out": "n_oa1"}},
+    {"id": "U1", "type": "OpAmp", "model": "TL072", "pins": {
+      "1": "n_oa1", "2": "n_fb1", "3": "n_in_op", "4": "0",
+      "5": "0", "6": "n_sum", "7": "n_oa2", "8": "vcc"
+    }},
     {"id": "R4", "type": "R", "value": "1.5k", "pins": {"a": "n_fb1", "b": "n_c2"}},
     {"id": "C2", "type": "C", "value": "82nF", "pins": {"a": "n_c2", "b": "0"}},
     {"id": "VR1", "type": "Pot", "label": "Gain", "value": "100k", "taper": "log", "position": 0.60,
@@ -25,7 +28,6 @@
     {"id": "R6", "type": "R", "value": "15k", "pins": {"a": "n_clip", "b": "n_sum"}},
     {"id": "R7", "type": "R", "value": "27k", "pins": {"a": "n_in_op", "b": "n_sum"}},
 
-    {"id": "U1B", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "0", "in_neg": "n_sum", "out": "n_oa2"}},
     {"id": "R8", "type": "R", "value": "15k", "pins": {"a": "n_sum", "b": "n_oa2"}},
     {"id": "C5", "type": "C", "value": "3.9nF", "pins": {"a": "n_sum", "b": "n_tr_w"}},
     {"id": "R9", "type": "R", "value": "1.8k", "pins": {"a": "n_oa2", "b": "n_tr_cw"}},

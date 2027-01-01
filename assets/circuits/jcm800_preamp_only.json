@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "name": "Marshall JCM800 Preamp (Guv'nor Board 1)",
+  "name": "Marshall JCM800 Preamp (Board 1 - 1x TL072)",
   "supply_voltage": 18.0,
   "input_node": "in",
   "output_node": "out",
@@ -11,7 +11,10 @@
     {"id": "C2", "type": "C", "value": "220pF", "pins": {"a": "n_in1", "b": "0"}},
     {"id": "R3", "type": "R", "value": "1M", "pins": {"a": "n_in1", "b": "0"}},
 
-    {"id": "U1A", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "n_in1", "in_neg": "n_fb1", "out": "n_oa1"}},
+    {"id": "U1", "type": "OpAmp", "model": "TL072", "pins": {
+      "1": "n_oa1", "2": "n_fb1", "3": "n_in1", "4": "0",
+      "5": "0", "6": "n_in2", "7": "n_oa2", "8": "vcc"
+    }},
     {"id": "VR1", "type": "Pot", "label": "Gain", "value": "100k", "taper": "log", "position": 0.70,
      "pins": {"cw": "n_fb1", "wiper": "n_fb1", "ccw": "n_oa1"}},
     {"id": "C4", "type": "C", "value": "100pF", "pins": {"a": "n_oa1", "b": "n_fb1"}},
@@ -20,7 +23,6 @@
 
     {"id": "C5", "type": "C", "value": "10nF", "pins": {"a": "n_oa1", "b": "n_st2_r"}},
     {"id": "R5", "type": "R", "value": "10k", "pins": {"a": "n_st2_r", "b": "n_in2"}},
-    {"id": "U1B", "type": "OpAmp", "model": "TL072", "pins": {"in_pos": "0", "in_neg": "n_in2", "out": "n_oa2"}},
     {"id": "R6", "type": "R", "value": "680k", "pins": {"a": "n_in2", "b": "n_oa2"}},
     {"id": "C6", "type": "C", "value": "120pF", "pins": {"a": "n_in2", "b": "n_oa2"}},
 

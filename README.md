@@ -34,7 +34,7 @@
     - `Fuse & Polarity Guard`, `9V→18V / 5V Rail`, `12AX7 Tube Stage`
 - **Realistic Breadboard & Enclosure-Ready Stripboard (`core_layout` + `app_ui`)**
   - **Breadboard:** authentic physical DIP-8 IC footprints straddling the center trench (pins `1–4` / `8–5`) and `1–2–3` straight-row footprints for potentiometers, BJTs, JFETs, and tubes.
-  - **Stripboard (1590B / 1590BB):** 2D vertical column-stacking auto-router that packs circuits into compact square layouts fitting standard guitar pedal enclosures, with live millimeter dimensions and fit status (`Fits 1590B` / `Fits 1590BB`).
+  - **Stripboard (1590B / 1590BB):** real 4×4 DIP-8 IC sockets with track cuts right underneath, single-chip dual op-amp pinouts (`TL072` pins `1–8`), and 2D vertical column-stacking auto-router with live millimeter dimensions (`Fits 1590B` / `Fits 1590BB`).
   - Collision-avoided component labels (`IDs` / `Vals` toggle + auto-expand on zoom), high-contrast terminal pills, EIA 4-band resistor colors, DIP-8 pin tooltips, DRC validator, and grouped BOM CSV export.
 - **Preset Studio & Sharing**
   - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`assets/circuits/user/`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
@@ -43,7 +43,7 @@
 - **Neural Amp Modeler (NAM), Cabinet IR, A/B FFT & AI Tools**
   - Built-in `NeuralAmpModelerCore` with `-18 dBFS` loudness calibration, partitioned FFT IR convolution (`FFTConvolver`) with L2 normalization, 5-band real-time FFT A/B comparison, and optional Gemini/OpenAI circuit debugger & image-to-schematic importer.
 
-## Built-in Circuit Presets (25)
+## Built-in Circuit Presets (26)
 
 **Vacuum Tube Circuits**
 - `tube_12ax7_jcm800_preamp.json` — Marshall JCM800 12AX7 Dual-Triode Preamp (250V B+)
@@ -64,8 +64,9 @@
 **Classic Pedals, Amps & Test Circuits**
 - `tube_screamer.json` — Ibanez TS808 Overdrive
 - `proco_rat_lm308.json` — ProCo Rat Distortion (`LM308`)
-- `jcm800_guvnor_lm386.json` — Marshall JCM800 (Guv'nor Preamp + LM386P Power Amp)
-- `jcm800_preamp_only.json` — Marshall JCM800 Preamp (18V)
+- `jcm800_guvnor_lm386.json` — Marshall JCM800 All-in-One (1× `TL072` Guv'nor Preamp + 1× `LM386P` Power Amp)
+- `jcm800_preamp_only.json` — Marshall JCM800 Preamp Board 1 (1× `TL072`, 18V)
+- `jcm800_lm386_power_amp.json` — Marshall JCM800 Power Amp Board 2 (1× `LM386P`, 12V)
 - `ruby_lm386_amp.json` — Ruby LM386 Mini Amp
 - `lpb1_bjt_booster.json` / `jfet_booster.json` — BJT & JFET Boosters
 - `clipper_silicon_1n4148.json` / `clipper_germanium_1n34a.json` / `clipper_led.json` / `rc_clipper.json` — Diode Clippers
@@ -78,7 +79,7 @@ ToneGrid/
 ├── core_dsp/      # Pure C++20 DSP & SPICE MNA engine (zero UI/OS dependencies, WASM-ready)
 ├── core_layout/   # Breadboard/Stripboard models, 2D auto-router, DRC validator, .psim v2 I/O
 ├── app_ui/        # Windows desktop UI (Win32 + DirectX 11 + Dear ImGui + miniaudio WASAPI)
-└── assets/        # 25 built-in SPICE circuits, DIP-8 IC database, icons
+└── assets/        # 26 built-in SPICE circuits, DIP-8 IC database, icons
 ```
 
 ## Building on Windows (MSVC + CMake)
