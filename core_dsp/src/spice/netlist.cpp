@@ -486,11 +486,6 @@ bool parse_engineering_value(std::string_view text, double& out_value) noexcept 
     }
     out_value = result;
     return true;
-    } catch (const std::exception& ex) {
-        out_netlist = CircuitNetlist{};
-        out_error = std::string("Invalid netlist JSON: ") + ex.what();
-        return false;
-    }
 }
 
 bool parse_netlist_json(
