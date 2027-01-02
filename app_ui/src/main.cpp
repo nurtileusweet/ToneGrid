@@ -1838,7 +1838,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             const float body_h = std::max(240.0f, ImGui::GetContentRegionAvail().y);
 
-            if (active_mode != WorkspaceMode::Simulate) {
+            if (active_mode != WorkspaceMode::Simulate && active_mode != WorkspaceMode::Lab) {
                 constexpr float kLeftW = 260.0f;
                 constexpr float kRightW = 280.0f;
                 const float center_w = std::max(320.0f, ImGui::GetContentRegionAvail().x - kLeftW - kRightW - 16.0f);
@@ -2886,7 +2886,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     }
                 }
                 ImGui::EndChild();
-            } else {
+            } else if (active_mode == WorkspaceMode::Simulate) {
                 // =================================================================
                 // [SIMULATE] MODE — Full TONE3000 Audio Rack + A/B + FFT + AI Debugger
                 // =================================================================
