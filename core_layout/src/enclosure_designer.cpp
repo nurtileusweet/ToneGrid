@@ -128,7 +128,7 @@ std::string export_enclosure_decal_svg(
     std::vector<std::string> pot_labels;
     for (const auto& c : netlist.components) {
         if (c.type == "Pot") {
-            pot_labels.push_back(c.label.empty() ? c.id : c.label);
+            pot_labels.push_back(c.value_label.empty() ? c.id : (c.id + " (" + c.value_label + ")"));
         }
     }
     if (pot_labels.empty()) pot_labels.push_back("LEVEL");
