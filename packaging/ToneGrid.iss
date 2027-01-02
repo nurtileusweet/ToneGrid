@@ -20,11 +20,11 @@ AllowNoIcons=yes
 LicenseFile=..\THIRD_PARTY_NOTICES.md
 OutputDir=..\dist\installer
 OutputBaseFilename=ToneGrid_Studio_v{#MyAppVersion}_Setup_Win64
-SetupIconFile=..\app_ui\resources\tonegrid.ico
+SetupIconFile=..\assets\icon\tonegrid.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesInstallIn64BitMode=x64
 ChangesAssociations=yes
 
 [Languages]
@@ -36,7 +36,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "assocpsim"; Description: "Associate .psim circuit project files with ToneGrid Studio"; GroupDescription: "File Associations:"
 
 [Files]
-Source: "..\build\release\app_ui\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
