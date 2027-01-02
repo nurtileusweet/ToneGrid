@@ -811,6 +811,16 @@ int main() {
             std::cerr << "FAIL: analyze_circuit failed: " << analysis.error << "\n";
             return 1;
         }
+        // Verify Dying Battery (5.8V + 120 Ohm sag) keeps DC settled & finite
+        const auto sag_analysis = spice::analyze_circuit(net, {}, 48000.0, 5.8, 120.0);
+        if (!sag_analysis.valid || !std::isfinite(sag_analysis.bode.front().mag_db)) {
+            std::cerr << "FAIL: analyze_circuit with Dying Battery 5.8V failed\n";
+            return 1;
+        }
+        if (DiLooper::max_seconds(96000.0) < 15.9) {
+            std::cerr << "FAIL: DiLooper::max_seconds(96kHz) should support full 16s\n";
+            return 1;
+        }
         const auto tol_net = spice::apply_component_tolerances(net, spice::ToleranceConfig{5.0, 10.0, 20.0}, 42U);
         const auto diffs = spice::diff_netlists(net, tol_net);
         if (diffs.empty()) {

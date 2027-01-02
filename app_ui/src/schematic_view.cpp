@@ -547,7 +547,8 @@ SchematicEditResult draw_interactive_schematic_canvas(
     layout::PsimProject& project,
     SchematicViewport& viewport,
     ImVec2 canvas_size,
-    const std::function<void()>& on_before_mutate) {
+    const std::function<void()>& on_before_mutate,
+    const SchematicTelemetryOverlay* telemetry) {
     SchematicEditResult edit{};
     canvas_size.x = std::max(240.0f, canvas_size.x);
     canvas_size.y = std::max(200.0f, canvas_size.y);
@@ -1005,7 +1006,21 @@ SchematicEditResult draw_interactive_schematic_canvas(
         }
 
         // Left-click tool actions
-        if (viewport.tool == SchematicTool::Wire) {
+        if (viewport.tool == SchematicTool::Probe) {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                std::string target_net;
+                if (hovered_pin_idx >= 0) {
+                    target_net = all_pins[static_cast<std::size_t>(hovered_pin_idx)].net_name;
+                } else if (!hovered_net.empty()) {
+                    target_net = hovered_net;
+                }
+                if (!target_net.empty() && !is_gnd(target_net)) {
+                    viewport.probed_net_name = target_net;
+                    edit.probe_net_changed = true;
+                    edit.status_message = "Probing net '" + target_net + "'";
+                }
+            }
+        } else if (viewport.tool == SchematicTool::Wire) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 if (hovered_pin_idx >= 0) {
                     const auto& hp = all_pins[static_cast<std::size_t>(hovered_pin_idx)];
@@ -1369,13 +1384,39 @@ SchematicEditResult draw_interactive_schematic_canvas(
         dl->AddText(ImVec2(tb0.x + 7.0f, tb0.y + 4.0f), lbl_id_col, title_buf);
     }
 
+    // Helper for Voltage Heatmap coloring (Blue = 0V, Cyan/Green = mid, Amber/Red = hot/clipping)
+    auto heatmap_color = [&](const std::string& net_name) -> ImU32 {
+        if (!viewport.heatmap_enabled || telemetry == nullptr || !telemetry->valid) {
+            return wire_col;
+        }
+        const auto it = telemetry->nets.find(net_name);
+        if (it == telemetry->nets.end()) return wire_col;
+        const float heat = std::clamp(
+            std::max(it->second.vpp * 0.45f, std::fabs(it->second.dc_bias_v) / std::max(4.5f, static_cast<float>(project.meta.supply_voltage))),
+            0.0f, 1.0f);
+        if (it->second.clipping) return IM_COL32(239, 68, 68, 255);
+        if (heat < 0.35f) {
+            const float t = heat / 0.35f;
+            return IM_COL32(static_cast<int>(56 + t * 0), static_cast<int>(140 + t * 70), static_cast<int>(248 - t * 60), 255);
+        }
+        if (heat < 0.70f) {
+            const float t = (heat - 0.35f) / 0.35f;
+            return IM_COL32(static_cast<int>(56 + t * 190), static_cast<int>(210 - t * 50), static_cast<int>(188 - t * 170), 255);
+        }
+        const float t = (heat - 0.70f) / 0.30f;
+        return IM_COL32(245, static_cast<int>(160 - t * 100), static_cast<int>(18 + t * 30), 255);
+    };
+
     // 6. Orthogonal Manhattan Wire Routing for every Signal Net
     for (const auto& [net_name, pin_list] : net_pin_indices) {
         if (is_power_or_gnd(net_name) || pin_list.size() < 2) continue;
 
-        const bool hi = (!hovered_net.empty() && hovered_net == net_name);
-        const ImU32 col = hi ? wire_hi : wire_col;
-        const float w_thick = hi ? std::max(2.6f, 3.0f * viewport.zoom) : std::max(1.5f, 2.0f * viewport.zoom);
+        const bool is_probed = (!viewport.probed_net_name.empty() && viewport.probed_net_name == net_name);
+        const bool hi = (!hovered_net.empty() && hovered_net == net_name) || is_probed;
+        const ImU32 base_wire = heatmap_color(net_name);
+        const ImU32 col = is_probed ? IM_COL32(34, 211, 238, 255) : (hi ? wire_hi : base_wire);
+        const float w_thick = hi ? std::max(2.8f, 3.2f * viewport.zoom)
+                                 : (viewport.heatmap_enabled ? std::max(2.2f, 2.5f * viewport.zoom) : std::max(1.5f, 2.0f * viewport.zoom));
 
         // Sort pins left-to-right for clean chain/trunk routing
         std::vector<ImVec2> pts;
@@ -1553,20 +1594,86 @@ SchematicEditResult draw_interactive_schematic_canvas(
         dl->AddRect(b0, b1, accent_col, 3.0f, 0, 1.5f);
     }
 
+    // 8b. Live Virtual Probe Floating Oscilloscope Card (when Probe tool active or net probed)
+    if (telemetry != nullptr && telemetry->valid &&
+        (viewport.tool == SchematicTool::Probe || !viewport.probed_net_name.empty())) {
+        const std::string active_net =
+            (!hovered_net.empty() && viewport.tool == SchematicTool::Probe)
+                ? hovered_net
+                : (hovered_pin_idx >= 0 && viewport.tool == SchematicTool::Probe &&
+                           !all_pins[static_cast<std::size_t>(hovered_pin_idx)].net_name.empty()
+                       ? all_pins[static_cast<std::size_t>(hovered_pin_idx)].net_name
+                       : viewport.probed_net_name);
+        if (!active_net.empty()) {
+            const float cw = 232.0f;
+            const float ch = 104.0f;
+            const ImVec2 c0(canvas_min.x + 12.0f, canvas_max.y - ch - 12.0f);
+            const ImVec2 c1(c0.x + cw, c0.y + ch);
+            dl->AddRectFilled(c0, c1, IM_COL32(15, 18, 28, 240), 7.0f);
+            dl->AddRect(c0, c1, IM_COL32(34, 211, 238, 220), 7.0f, 0, 1.5f);
+
+            char hdr[96]{};
+            if (auto it = telemetry->nets.find(active_net); it != telemetry->nets.end()) {
+                std::snprintf(hdr, sizeof(hdr), "PROBE [%s] DC:%+.2fV Vpp:%.2fV%s",
+                              active_net.c_str(), it->second.dc_bias_v, it->second.vpp,
+                              it->second.clipping ? " CLIP" : "");
+            } else {
+                std::snprintf(hdr, sizeof(hdr), "PROBE [%s] (click wire/pin)", active_net.c_str());
+            }
+            dl->AddText(ImVec2(c0.x + 8.0f, c0.y + 6.0f), IM_COL32(34, 211, 238, 255), hdr);
+
+            // Mini oscilloscope waveform trace
+            const float gx0 = c0.x + 8.0f;
+            const float gx1 = c1.x - 8.0f;
+            const float gy0 = c0.y + 26.0f;
+            const float gy1 = c1.y - 8.0f;
+            const float gmid = 0.5f * (gy0 + gy1);
+            dl->AddRectFilled(ImVec2(gx0, gy0), ImVec2(gx1, gy1), IM_COL32(9, 11, 18, 255), 4.0f);
+            dl->AddLine(ImVec2(gx0, gmid), ImVec2(gx1, gmid), IM_COL32(50, 56, 74, 180), 1.0f);
+
+            float max_abs = 0.5f;
+            for (float s : telemetry->waveform) max_abs = std::max(max_abs, std::fabs(s));
+            std::array<ImVec2, 128> wpts{};
+            for (std::size_t i = 0; i < wpts.size(); ++i) {
+                const float s = telemetry->waveform[i * 2];
+                const float nx = static_cast<float>(i) / static_cast<float>(wpts.size() - 1);
+                const float ny = std::clamp(s / max_abs, -1.0f, 1.0f);
+                wpts[i] = ImVec2(gx0 + nx * (gx1 - gx0), gmid - ny * ((gy1 - gy0) * 0.44f));
+            }
+            dl->AddPolyline(wpts.data(), static_cast<int>(wpts.size()), IM_COL32(52, 211, 153, 255), ImDrawFlags_None, 1.7f);
+        }
+    }
+
     dl->PopClipRect();
 
-    // 9. Tooltip for hovered pin or net
+    // 9. Tooltip for hovered pin or net (includes live DC bias / Vpp when telemetry is active!)
     if (hovered_pin_idx >= 0) {
         const auto& hp = all_pins[static_cast<std::size_t>(hovered_pin_idx)];
         ImGui::BeginTooltip();
         ImGui::Text("%s.%s", hp.comp_id.c_str(), hp.pin_name.c_str());
         ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.0f, 1.0f),
                            "Net: %s", hp.net_name.empty() ? "(unconnected)" : hp.net_name.c_str());
-        ImGui::TextDisabled("Right-click pin: GND / VCC / IN / OUT | Wire tool: click two pins");
+        if (telemetry != nullptr && telemetry->valid) {
+            if (auto it = telemetry->nets.find(hp.net_name); it != telemetry->nets.end()) {
+                ImGui::TextColored(
+                    it->second.clipping ? ImVec4(0.95f, 0.30f, 0.30f, 1.0f) : ImVec4(0.20f, 0.85f, 0.55f, 1.0f),
+                    "DC Bias: %+.2f V | Vpp: %.2f V%s",
+                    it->second.dc_bias_v, it->second.vpp, it->second.clipping ? " [CLIP]" : "");
+            }
+        }
+        ImGui::TextDisabled("Right-click pin: GND / VCC / IN / OUT | Probe tool: click to lock scope");
         ImGui::EndTooltip();
     } else if (!hovered_net.empty() && !is_power_or_gnd(hovered_net)) {
         ImGui::BeginTooltip();
         ImGui::Text("Net: %s", hovered_net.c_str());
+        if (telemetry != nullptr && telemetry->valid) {
+            if (auto it = telemetry->nets.find(hovered_net); it != telemetry->nets.end()) {
+                ImGui::TextColored(
+                    it->second.clipping ? ImVec4(0.95f, 0.30f, 0.30f, 1.0f) : ImVec4(0.20f, 0.85f, 0.55f, 1.0f),
+                    "DC Bias: %+.2f V | Vpp: %.2f V%s",
+                    it->second.dc_bias_v, it->second.vpp, it->second.clipping ? " [CLIP]" : "");
+            }
+        }
         if (auto it = net_pin_indices.find(hovered_net); it != net_pin_indices.end()) {
             std::string list;
             for (std::size_t pidx : it->second) {

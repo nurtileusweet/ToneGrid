@@ -47,7 +47,7 @@
   - **1:1 Print Suite + Embedded QR Codes + Smart BOM + Enclosure Designer:** IEEE vector schematic SVG, Stripboard Top & Mirrored Copper Cut-Guide SVGs, `1590B / 1590BB / 125B` Enclosure Designer with mechanical clearance check & 1:1 Decal SVG, scannable Version-2 QR codes, and Smart BOM with E12 substitutions & Tayda / Mouser / DigiKey / Chip & Dip CSV export.
   - **Windows Installer (`packaging/ToneGrid.iss`) & WebAssembly Preview (`web_demo/`):** Inno Setup 6 installer with `.psim` file association + Emscripten / WebAudio browser demo.
 - **Preset Studio & Sharing**
-  - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`assets/circuits/user/`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
+  - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`%APPDATA%\ToneGrid\presets\`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
 - **4-Slot Serial SPICE Pedalboard Chain + Studio Noise Gate**
   - Chain up to 4 SPICE circuits in series (`Slot 1 → Slot 2 → Slot 3 → Slot 4 → NAM → IR → Noise Gate`) with lock-free hot-swapping, per-slot smooth bypass, automatic inter-stage level attenuation, and an end-of-chain hysteresis Noise Gate.
 - **Neural Amp Modeler (NAM), Built-in Cabinet IRs, Tuner, WAV Recorder & A/B Tools (`v1.4.0`)**

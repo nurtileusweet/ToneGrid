@@ -117,17 +117,63 @@ void draw_transfer_curve(const std::vector<dsp::spice::TransferPoint>& pts, floa
 
 } // namespace
 
+V2LabState::~V2LabState() {
+    cancel_background_jobs();
+}
+
+void V2LabState::cancel_background_jobs() {
+    analysis_cancel.store(true, std::memory_order_release);
+    matcher_cancel.store(true, std::memory_order_release);
+    if (analysis_future.valid()) {
+        analysis_future.wait();
+    }
+    if (matcher_future.valid()) {
+        matcher_future.wait();
+    }
+    analysis_running = false;
+    matcher_running = false;
+}
+
+void V2LabState::reset_for_new_circuit(const std::string& project_name) {
+    cancel_background_jobs();
+    selected_probe_node = 1;
+    probe_snapshot = dsp::spice::ProbeSnapshot{};
+    mod_selected_comp_idx = 0;
+    has_mod_a = false;
+    has_mod_b = false;
+    active_is_mod_b = false;
+    mod_a_netlist = dsp::spice::CircuitNetlist{};
+    mod_b_netlist = dsp::spice::CircuitNetlist{};
+    battery_volts = 9.0f;
+    battery_sag_ohms = 0.0f;
+    tol_applied = false;
+    nominal_backup = dsp::spice::CircuitNetlist{};
+    analysis_result = dsp::spice::CircuitAnalysisResult{};
+    analysis_dirty = true;
+    matcher_selected_ids.clear();
+    matcher_result = dsp::spice::ToneMatchResult{};
+    matcher_progress.store(0.0f, std::memory_order_relaxed);
+    enc_cfg.title = project_name.empty() ? "ToneGrid Pedal" : project_name;
+    enc_cfg_initialized = true;
+    build_step_done.fill(false);
+}
+
 void draw_build_guide_bar(
     V2LabState& state,
     CanvasViewport& viewport,
     const layout::Board& board,
     const ThemeFonts& fonts) {
+    const int min_step = (board.type() == layout::BoardType::Breadboard) ? 1 : 0;
+    if (viewport.build_guide_step < min_step) {
+        viewport.build_guide_step = min_step;
+    }
+
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.13f, 0.19f, 1.0f));
     if (ImGui::BeginChild("##BuildGuideBar", ImVec2(-1.0f, 36.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
         ImGui::Checkbox("DIY Build Guide", &viewport.build_guide_enabled);
         if (viewport.build_guide_enabled) {
             ImGui::SameLine(0.0f, 10.0f);
-            if (ImGui::SmallButton("<##bgprev") && viewport.build_guide_step > 0) {
+            if (ImGui::SmallButton("<##bgprev") && viewport.build_guide_step > min_step) {
                 --viewport.build_guide_step;
             }
             ImGui::SameLine(0.0f, 4.0f);
@@ -142,12 +188,13 @@ void draw_build_guide_bar(
             ImGui::Checkbox("Done##bgdone", &state.build_step_done[static_cast<std::size_t>(viewport.build_guide_step)]);
 
             int completed = 0;
-            for (bool d : state.build_step_done) {
-                if (d) ++completed;
+            const int total_steps = 7 - min_step;
+            for (int si = min_step; si < 7; ++si) {
+                if (state.build_step_done[static_cast<std::size_t>(si)]) ++completed;
             }
             ImGui::SameLine(0.0f, 10.0f);
-            ImGui::TextDisabled("Progress: %d/7 | Cuts:%zu Wires:%zu Parts:%zu",
-                                completed, board.track_cuts().size(), board.jumpers().size(), board.components().size());
+            ImGui::TextDisabled("Progress: %d/%d | Cuts:%zu Wires:%zu Parts:%zu",
+                                completed, total_steps, board.track_cuts().size(), board.jumpers().size(), board.components().size());
         } else {
             ImGui::SameLine(0.0f, 10.0f);
             if (viewport.tool == CanvasTool::Continuity) {
@@ -204,9 +251,10 @@ void draw_di_looper_strip(
         looper.clear();
     }
     ImGui::SameLine(0.0f, 8.0f);
+    const double max_s = dsp::DiLooper::max_seconds(active_sample_rate);
     char ov[48]{};
     if (st == dsp::LooperState::Recording) {
-        std::snprintf(ov, sizeof(ov), "REC %.1fs / 16.0s", secs);
+        std::snprintf(ov, sizeof(ov), "REC %.1fs / %.1fs", secs, max_s);
     } else if (st == dsp::LooperState::Playing) {
         std::snprintf(ov, sizeof(ov), "LOOP %.1fs", secs);
     } else if (looper.loop_frames() >= 256U) {
@@ -215,7 +263,7 @@ void draw_di_looper_strip(
         std::snprintf(ov, sizeof(ov), "Empty");
     }
     ImGui::ProgressBar(
-        st == dsp::LooperState::Recording ? static_cast<float>(secs / 16.0) : looper.progress_0_to_1(),
+        st == dsp::LooperState::Recording ? static_cast<float>(secs / std::max(1.0, max_s)) : looper.progress_0_to_1(),
         ImVec2(-1.0f, 0.0f),
         ov);
 }
@@ -352,6 +400,7 @@ void draw_v2_lab_workspace(
                 }
                 ImGui::EndCombo();
             }
+            const bool part_combo_hovered = ImGui::IsItemHovered();
 
             if (comp.type == dsp::spice::ComponentType::Diode) {
                 ImGui::SameLine(0.0f, 6.0f);
@@ -372,13 +421,15 @@ void draw_v2_lab_workspace(
             } else {
                 ImGui::SameLine(0.0f, 6.0f);
                 const bool step_dn = ImGui::Button("- Step##ModDn", ImVec2(58.0f, 0.0f));
+                const bool dn_hovered = ImGui::IsItemHovered();
                 ImGui::SameLine(0.0f, 3.0f);
                 const bool step_up = ImGui::Button("+ Step##ModUp", ImVec2(58.0f, 0.0f));
+                const bool up_hovered = ImGui::IsItemHovered();
                 ImGui::SameLine(0.0f, 6.0f);
                 ImGui::Checkbox("E24", &state.mod_use_e24);
 
                 int delta = step_up ? +1 : (step_dn ? -1 : 0);
-                if (ImGui::IsItemHovered() && std::fabs(ImGui::GetIO().MouseWheel) > 0.1f) {
+                if ((part_combo_hovered || dn_hovered || up_hovered) && std::fabs(ImGui::GetIO().MouseWheel) > 0.1f) {
                     delta = (ImGui::GetIO().MouseWheel > 0.0f) ? +1 : -1;
                 }
                 if (delta != 0) {
@@ -528,25 +579,50 @@ void draw_v2_lab_workspace(
             if (++shown >= 18) break;
         }
 
+        const auto* live_di = engine.di_player().current_di_clip_ui();
+        const auto* live_ref = engine.di_player().current_ref_clip_ui();
+        const bool has_real_pair =
+            (live_di != nullptr && live_di->samples.size() >= 512 &&
+             live_ref != nullptr && live_ref->samples.size() >= 512);
+        if (has_real_pair) {
+            ImGui::TextColored(ImVec4(0.13f, 0.77f, 0.37f, 1.0f),
+                               "Source: Loaded DI (%zu fr) + Reference WAV (%zu fr)",
+                               live_di->samples.size(), live_ref->samples.size());
+        } else {
+            ImGui::TextDisabled("Tip: Load DI + Ref WAV in Simulate to match your exact track (fallback: synthetic chord).");
+        }
+
         if (!state.matcher_running) {
             ImGui::BeginDisabled(state.matcher_selected_ids.empty());
             if (ImGui::Button("Auto-Match Reference (E12/E24)", ImVec2(220.0f, 0.0f))) {
-                // Build a synthetic chord/sweep DI + reference if none loaded in DiPlayer
-                const double sr = (active_sample_rate > 0.0) ? active_sample_rate : 48000.0;
-                std::vector<float> dry_di(4096, 0.0f);
-                for (std::size_t i = 0; i < dry_di.size(); ++i) {
-                    const double t = static_cast<double>(i) / sr;
-                    dry_di[i] = static_cast<float>(
-                        0.18 * std::sin(2.0 * 3.14159265 * 110.0 * t) +
-                        0.15 * std::sin(2.0 * 3.14159265 * 220.0 * t) +
-                        0.12 * std::sin(2.0 * 3.14159265 * 330.0 * t) +
-                        0.10 * std::sin(2.0 * 3.14159265 * 660.0 * t) +
-                        0.08 * std::sin(2.0 * 3.14159265 * 1320.0 * t));
-                }
-                // Warm target overdrive reference (soft-clipped midrange focus)
-                std::vector<float> ref_sig(4096, 0.0f);
-                for (std::size_t i = 0; i < ref_sig.size(); ++i) {
-                    ref_sig[i] = std::tanh(dry_di[i] * 3.2f) * 0.65f;
+                double sr = (active_sample_rate > 0.0) ? active_sample_rate : 48000.0;
+                std::vector<float> dry_di;
+                std::vector<float> ref_sig;
+
+                if (has_real_pair) {
+                    // Use the actual loaded DI and Reference WAV clips (up to 8192 samples from active region)
+                    sr = (live_di->sample_rate > 0) ? static_cast<double>(live_di->sample_rate) : sr;
+                    const std::size_t n_avail = std::min(live_di->samples.size(), live_ref->samples.size());
+                    const std::size_t offset = (n_avail > 16384) ? (n_avail / 4) : 0;
+                    const std::size_t len = std::min<std::size_t>(8192, n_avail - offset);
+                    dry_di.assign(live_di->samples.begin() + static_cast<std::ptrdiff_t>(offset),
+                                  live_di->samples.begin() + static_cast<std::ptrdiff_t>(offset + len));
+                    ref_sig.assign(live_ref->samples.begin() + static_cast<std::ptrdiff_t>(offset),
+                                   live_ref->samples.begin() + static_cast<std::ptrdiff_t>(offset + len));
+                } else {
+                    // Explicit fallback when user hasn't loaded a DI + Ref pair yet
+                    dry_di.resize(4096, 0.0f);
+                    ref_sig.resize(4096, 0.0f);
+                    for (std::size_t i = 0; i < dry_di.size(); ++i) {
+                        const double t = static_cast<double>(i) / sr;
+                        dry_di[i] = static_cast<float>(
+                            0.18 * std::sin(2.0 * 3.14159265 * 110.0 * t) +
+                            0.15 * std::sin(2.0 * 3.14159265 * 220.0 * t) +
+                            0.12 * std::sin(2.0 * 3.14159265 * 330.0 * t) +
+                            0.10 * std::sin(2.0 * 3.14159265 * 660.0 * t) +
+                            0.08 * std::sin(2.0 * 3.14159265 * 1320.0 * t));
+                        ref_sig[i] = std::tanh(dry_di[i] * 3.2f) * 0.65f;
+                    }
                 }
 
                 dsp::spice::ToneMatchConfig cfg{};
@@ -610,6 +686,7 @@ void draw_v2_lab_workspace(
     ImGui::SameLine(0.0f, 12.0f);
     if ((ImGui::SmallButton("Run Sweep") || (state.analysis_dirty && !state.analysis_running)) && has_circuit) {
         state.analysis_dirty = false;
+        state.analysis_cancel.store(false, std::memory_order_release);
         state.analysis_running = true;
         dsp::spice::CircuitNetlist net_copy = netlist;
         std::vector<float> pots;
@@ -620,8 +697,8 @@ void draw_v2_lab_workspace(
         const double sag = state.battery_sag_ohms;
         state.analysis_future = std::async(
             std::launch::async,
-            [net_copy = std::move(net_copy), pots = std::move(pots), sr, bv, sag]() {
-                return dsp::spice::analyze_circuit(net_copy, pots, sr, bv, sag);
+            [net_copy = std::move(net_copy), pots = std::move(pots), sr, bv, sag, &state]() {
+                return dsp::spice::analyze_circuit(net_copy, pots, sr, bv, sag, &state.analysis_cancel);
             });
     }
     if (state.analysis_running) {

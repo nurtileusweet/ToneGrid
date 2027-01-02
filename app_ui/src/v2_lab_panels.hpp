@@ -48,6 +48,7 @@ struct V2LabState {
 
     // 4. Live Bode / Transfer / Harmonics Analyzer (async background computation)
     dsp::spice::CircuitAnalysisResult analysis_result{};
+    std::atomic<bool> analysis_cancel{false};
     std::future<dsp::spice::CircuitAnalysisResult> analysis_future;
     bool analysis_running = false;
     bool analysis_dirty = true;
@@ -67,6 +68,17 @@ struct V2LabState {
 
     // 7. Step-by-Step DIY Build Guide checkboxes (7 stages)
     std::array<bool, 7> build_step_done{};
+
+    V2LabState() = default;
+    ~V2LabState();
+    V2LabState(const V2LabState&) = delete;
+    V2LabState& operator=(const V2LabState&) = delete;
+
+    // Signals cancellation to background analyzer/matcher workers and waits cleanly.
+    void cancel_background_jobs();
+
+    // Resets per-circuit snapshots, tolerances, matcher selection, and enclosure title when loading a new preset.
+    void reset_for_new_circuit(const std::string& project_name);
 };
 
 struct V2LabCallbacks {

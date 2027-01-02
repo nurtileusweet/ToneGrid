@@ -48,9 +48,10 @@ std::string export_stripboard_svg(
     const double board_w = cols * kPitch;
     const double board_h = rows * kPitch;
     const double margin_x = 14.0;
-    const double margin_top = 18.0;
+    const double margin_top = 20.0;
     const double margin_bottom = 18.0;
-    const double total_w = std::max(75.0, board_w + margin_x * 2.0);
+    // Guarantee enough horizontal header room so the right-corner QR code never collides with title text
+    const double total_w = std::max(128.0, board_w + margin_x * 2.0);
     const double total_h = board_h + margin_top + margin_bottom;
 
     auto hole_x = [&](int col) -> double {
@@ -232,9 +233,9 @@ std::string export_stripboard_svg(
     s << "  <text x=\"" << fmt2(margin_x + 27.5) << "\" y=\"" << fmt2(ruler_y + 0.8)
       << "\" font-family=\"Arial,sans-serif\" font-size=\"2.2\" fill=\"#111827\">Calibration: 25.4 mm (1.0 in / 10 holes)</text>\n";
 
-    // Compact scannable QR code in top-right header corner
+    // Compact scannable QR code in top-right header corner (clear of header text & board)
     const QrMatrix qr = encode_qr_v2("tonegrid://" + title);
-    s << qr_to_svg_group(qr, total_w - 15.5, 2.0, 12.5, "#111827");
+    s << qr_to_svg_group(qr, total_w - 17.5, 2.0, 15.0, "#111827");
 
     s << "</svg>\n";
     return s.str();
@@ -372,7 +373,9 @@ std::string export_enclosure_drill_svg(
     return s.str();
 }
 
-std::string export_schematic_svg(const PsimProject& project) {
+std::string export_schematic_svg(
+    const PsimProject& project,
+    const std::unordered_map<std::string, SchematicPlacementHint>* layout_hints) {
     const std::size_t n = project.components.size();
     const std::string in_net = project.meta.input_net.empty() ? "in" : project.meta.input_net;
     const std::string out_net = project.meta.output_net.empty() ? "out" : project.meta.output_net;
@@ -383,57 +386,10 @@ std::string export_schematic_svg(const PsimProject& project) {
                net == "vref" || net == "VREF" || net == "vb" || net == "VB" || net == "v_bias";
     };
 
-    // 1. Signal-flow BFS from input_net to assign schematic columns (left -> right)
-    std::vector<int> comp_col(n, -1);
-    std::map<std::string, int> net_stage;
-    net_stage[in_net] = 0;
-
-    std::vector<std::string> frontier{in_net};
-    for (int stage = 0; stage < 16 && !frontier.empty(); ++stage) {
-        std::vector<std::string> next_frontier;
-        for (const auto& net : frontier) {
-            for (std::size_t i = 0; i < n; ++i) {
-                if (comp_col[i] >= 0) continue;
-                bool touches = false;
-                for (const auto& p : project.components[i].pins) {
-                    if (p.net_name == net) {
-                        touches = true;
-                        break;
-                    }
-                }
-                if (touches) {
-                    comp_col[i] = stage;
-                    for (const auto& p : project.components[i].pins) {
-                        if (!is_power_or_gnd(p.net_name) && net_stage.find(p.net_name) == net_stage.end()) {
-                            net_stage[p.net_name] = stage + 1;
-                            next_frontier.push_back(p.net_name);
-                        }
-                    }
-                }
-            }
-        }
-        frontier = std::move(next_frontier);
-    }
-
-    int max_col = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (comp_col[i] > max_col) max_col = comp_col[i];
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-        if (comp_col[i] < 0) {
-            comp_col[i] = max_col + 1;
-        }
-    }
-
-    // Group components by column, wrapping columns that are too tall
-    std::map<int, std::vector<std::size_t>> cols_map;
-    for (std::size_t i = 0; i < n; ++i) {
-        cols_map[comp_col[i]].push_back(i);
-    }
-
     struct PlacedSym {
         double cx = 0.0;
         double cy = 0.0;
+        int rotation = 0;
         struct PinPt {
             double x = 0.0;
             double y = 0.0;
@@ -444,54 +400,149 @@ std::string export_schematic_svg(const PsimProject& project) {
     };
     std::vector<PlacedSym> placed(n);
 
-    const double spacing_x = 160.0;
-    const double spacing_y = 115.0;
-    const double start_x = 120.0;
-    const double start_y = 110.0;
-    int col_idx = 0;
-    int max_rows = 1;
-    for (const auto& [_, indices] : cols_map) {
-        const int rows_in_col = static_cast<int>(indices.size());
-        if (rows_in_col > max_rows) max_rows = rows_in_col;
-        for (int r = 0; r < rows_in_col; ++r) {
-            const std::size_t ci = indices[static_cast<std::size_t>(r)];
-            placed[ci].cx = start_x + static_cast<double>(col_idx) * spacing_x;
-            placed[ci].cy = start_y + static_cast<double>(r) * spacing_y;
+    auto rotate_offset = [](double dx, double dy, int rot, double& ox, double& oy) {
+        const int r = ((rot % 360) + 360) % 360;
+        if (r == 90) { ox = -dy; oy = dx; }
+        else if (r == 180) { ox = -dx; oy = -dy; }
+        else if (r == 270) { ox = dy; oy = -dx; }
+        else { ox = dx; oy = dy; }
+    };
 
-            const auto& c = project.components[ci];
-            const std::size_t np = c.pins.size();
-            for (std::size_t p = 0; p < np; ++p) {
-                PlacedSym::PinPt pt{};
-                pt.pin_name = c.pins[p].pin_name;
-                pt.net_name = c.pins[p].net_name;
-                if (np == 2) {
-                    pt.x = placed[ci].cx + (p == 0 ? -36.0 : 36.0);
-                    pt.y = placed[ci].cy;
-                } else if (np == 3) {
-                    if (c.type == "Pot") {
-                        pt.x = placed[ci].cx + (p == 0 ? -36.0 : (p == 2 ? 36.0 : 0.0));
-                        pt.y = placed[ci].cy + (p == 1 ? -26.0 : 0.0);
-                    } else if (c.type == "OpAmp" || c.type == "IC") {
-                        pt.x = placed[ci].cx + (p < 2 ? -34.0 : 34.0);
-                        pt.y = placed[ci].cy + (p == 0 ? -12.0 : (p == 1 ? 12.0 : 0.0));
-                    } else { // BJT / JFET / Tube / Switch
-                        pt.x = placed[ci].cx + (p == 0 ? -30.0 : 20.0);
-                        pt.y = placed[ci].cy + (p == 0 ? 0.0 : (p == 1 ? -24.0 : 24.0));
-                    }
-                } else {
-                    const bool left = (p < (np + 1) / 2);
-                    const std::size_t idx_side = left ? p : (p - (np + 1) / 2);
-                    pt.x = placed[ci].cx + (left ? -36.0 : 36.0);
-                    pt.y = placed[ci].cy - 18.0 + static_cast<double>(idx_side) * 14.0;
-                }
-                placed[ci].pins.push_back(std::move(pt));
-            }
+    bool used_hints = false;
+    if (layout_hints != nullptr && !layout_hints->empty()) {
+        int matched = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (layout_hints->find(project.components[i].id) != layout_hints->end()) ++matched;
         }
-        ++col_idx;
+        used_hints = (matched > 0);
     }
 
-    const double total_w = std::max(720.0, start_x + static_cast<double>(std::max(1, col_idx)) * spacing_x + 110.0);
-    const double total_h = std::max(440.0, start_y + static_cast<double>(max_rows) * spacing_y + 70.0);
+    double total_w = 720.0;
+    double total_h = 440.0;
+
+    if (used_hints) {
+        constexpr double kGridPx = 26.0;
+        double min_gx = 1.0e9, min_gy = 1.0e9, max_gx = -1.0e9, max_gy = -1.0e9;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = layout_hints->find(project.components[i].id);
+            const double gx = (it != layout_hints->end()) ? static_cast<double>(it->second.gx) : static_cast<double>(i * 4);
+            const double gy = (it != layout_hints->end()) ? static_cast<double>(it->second.gy) : 0.0;
+            min_gx = std::min(min_gx, gx);
+            min_gy = std::min(min_gy, gy);
+            max_gx = std::max(max_gx, gx);
+            max_gy = std::max(max_gy, gy);
+        }
+        const double ox = 130.0 - min_gx * kGridPx;
+        const double oy = 115.0 - min_gy * kGridPx;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = layout_hints->find(project.components[i].id);
+            const double gx = (it != layout_hints->end()) ? static_cast<double>(it->second.gx) : static_cast<double>(i * 4);
+            const double gy = (it != layout_hints->end()) ? static_cast<double>(it->second.gy) : 0.0;
+            placed[i].cx = ox + gx * kGridPx;
+            placed[i].cy = oy + gy * kGridPx;
+            placed[i].rotation = (it != layout_hints->end()) ? it->second.rotation : 0;
+        }
+        total_w = std::max(720.0, (max_gx - min_gx) * kGridPx + 280.0);
+        total_h = std::max(440.0, (max_gy - min_gy) * kGridPx + 220.0);
+    } else {
+        // 1. Signal-flow BFS from input_net to assign schematic columns (left -> right)
+        std::vector<int> comp_col(n, -1);
+        std::map<std::string, int> net_stage;
+        net_stage[in_net] = 0;
+
+        std::vector<std::string> frontier{in_net};
+        for (int stage = 0; stage < 16 && !frontier.empty(); ++stage) {
+            std::vector<std::string> next_frontier;
+            for (const auto& net : frontier) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (comp_col[i] >= 0) continue;
+                    bool touches = false;
+                    for (const auto& p : project.components[i].pins) {
+                        if (p.net_name == net) {
+                            touches = true;
+                            break;
+                        }
+                    }
+                    if (touches) {
+                        comp_col[i] = stage;
+                        for (const auto& p : project.components[i].pins) {
+                            if (!is_power_or_gnd(p.net_name) && net_stage.find(p.net_name) == net_stage.end()) {
+                                net_stage[p.net_name] = stage + 1;
+                                next_frontier.push_back(p.net_name);
+                            }
+                        }
+                    }
+                }
+            }
+            frontier = std::move(next_frontier);
+        }
+
+        int max_col = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (comp_col[i] > max_col) max_col = comp_col[i];
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (comp_col[i] < 0) comp_col[i] = max_col + 1;
+        }
+
+        std::map<int, std::vector<std::size_t>> cols_map;
+        for (std::size_t i = 0; i < n; ++i) cols_map[comp_col[i]].push_back(i);
+
+        const double spacing_x = 175.0;
+        const double spacing_y = 125.0;
+        const double start_x = 125.0;
+        const double start_y = 115.0;
+        int col_idx = 0;
+        int max_rows = 1;
+        for (const auto& [_, indices] : cols_map) {
+            const int rows_in_col = static_cast<int>(indices.size());
+            if (rows_in_col > max_rows) max_rows = rows_in_col;
+            for (int r = 0; r < rows_in_col; ++r) {
+                const std::size_t ci = indices[static_cast<std::size_t>(r)];
+                placed[ci].cx = start_x + static_cast<double>(col_idx) * spacing_x;
+                placed[ci].cy = start_y + static_cast<double>(r) * spacing_y;
+            }
+            ++col_idx;
+        }
+        total_w = std::max(720.0, start_x + static_cast<double>(std::max(1, col_idx)) * spacing_x + 110.0);
+        total_h = std::max(440.0, start_y + static_cast<double>(max_rows) * spacing_y + 70.0);
+    }
+
+    for (std::size_t ci = 0; ci < n; ++ci) {
+        const auto& c = project.components[ci];
+        const std::size_t np = c.pins.size();
+        for (std::size_t p = 0; p < np; ++p) {
+            double lx = 0.0, ly = 0.0;
+            if (np == 2) {
+                lx = (p == 0 ? -36.0 : 36.0);
+                ly = 0.0;
+            } else if (np == 3) {
+                if (c.type == "Pot") {
+                    lx = (p == 0 ? -36.0 : (p == 2 ? 36.0 : 0.0));
+                    ly = (p == 1 ? -26.0 : 0.0);
+                } else if (c.type == "OpAmp" || c.type == "IC") {
+                    lx = (p < 2 ? -34.0 : 34.0);
+                    ly = (p == 0 ? -12.0 : (p == 1 ? 12.0 : 0.0));
+                } else {
+                    lx = (p == 0 ? -30.0 : 20.0);
+                    ly = (p == 0 ? 0.0 : (p == 1 ? -24.0 : 24.0));
+                }
+            } else {
+                const bool left = (p < (np + 1) / 2);
+                const std::size_t idx_side = left ? p : (p - (np + 1) / 2);
+                lx = left ? -36.0 : 36.0;
+                ly = -18.0 + static_cast<double>(idx_side) * 14.0;
+            }
+            double rx = lx, ry = ly;
+            rotate_offset(lx, ly, placed[ci].rotation, rx, ry);
+            placed[ci].pins.push_back(PlacedSym::PinPt{
+                .x = placed[ci].cx + rx,
+                .y = placed[ci].cy + ry,
+                .pin_name = c.pins[p].pin_name,
+                .net_name = c.pins[p].net_name,
+            });
+        }
+    }
 
     std::ostringstream s;
     s << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -592,6 +643,14 @@ std::string export_schematic_svg(const PsimProject& project) {
                       << "\" r=\"2.6\" fill=\"" << wire_col << "\"/>\n";
                 }
             }
+            // Internal net label badge on signal wire midpoint
+            if (net_name != in_net && net_name != out_net) {
+                const double lx = (sorted_pts.front().first + sorted_pts[1].first) * 0.5;
+                const double ly = sorted_pts.front().second - 4.0;
+                s << "  <text x=\"" << fmt2(lx) << "\" y=\"" << fmt2(ly)
+                  << "\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"8.5\" fill=\"#6B7280\">"
+                  << xml_escape(net_name) << "</text>\n";
+            }
         }
         // Net flag for IN / OUT
         if (net_name == in_net && !pts.empty()) {
@@ -617,12 +676,17 @@ std::string export_schematic_svg(const PsimProject& project) {
         }
     }
 
-    // 3. Draw IEEE schematic symbols for every component
+    // 3. Draw IEEE schematic symbols for every component (honoring user rotation from Design canvas)
     for (std::size_t i = 0; i < n; ++i) {
         const auto& c = project.components[i];
         const double cx = placed[i].cx;
         const double cy = placed[i].cy;
+        const int rot = ((placed[i].rotation % 360) + 360) % 360;
         const std::string val_pretty = format_value_pretty(c.type, c.value.empty() ? c.model : c.value);
+
+        if (rot != 0) {
+            s << "  <g transform=\"rotate(" << rot << " " << fmt2(cx) << " " << fmt2(cy) << ")\">\n";
+        }
 
         if (c.type == "R") {
             // IEEE Zigzag Resistor
@@ -740,7 +804,11 @@ std::string export_schematic_svg(const PsimProject& project) {
               << "\" width=\"52\" height=\"40\" rx=\"4\" fill=\"#FFFFFF\" stroke=\"#374151\" stroke-width=\"1.6\"/>\n";
         }
 
-        // Designator & Value Labels
+        if (rot != 0) {
+            s << "  </g>\n";
+        }
+
+        // Designator & Value Labels (always upright for legibility)
         s << "  <text x=\"" << fmt2(cx) << "\" y=\"" << fmt2(cy - 26.0)
           << "\" text-anchor=\"middle\" font-family=\"Arial,sans-serif\" font-size=\"10.5\" font-weight=\"bold\" fill=\"#111827\">"
           << xml_escape(c.id) << "</text>\n";

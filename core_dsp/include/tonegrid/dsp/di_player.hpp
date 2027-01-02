@@ -48,6 +48,7 @@ public:
     void load_reference_clip(std::unique_ptr<DiClip> clip);
     void clear_reference_clip();
     [[nodiscard]] const DiClip* current_di_clip_ui() const noexcept { return owned_clip_.get(); }
+    [[nodiscard]] const DiClip* current_ref_clip_ui() const noexcept { return owned_ref_clip_.get(); }
 
     // UI thread: call periodically (e.g. once per UI frame) to free retired clips
     // once the audio thread has completed subsequent callbacks.

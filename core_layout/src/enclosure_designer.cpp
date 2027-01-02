@@ -134,7 +134,7 @@ std::string export_enclosure_decal_svg(
     if (pot_labels.empty()) pot_labels.push_back("LEVEL");
 
     const double margin = 14.0;
-    const double total_w = enc_w + margin * 2.0;
+    const double total_w = enc_w + margin * 2.0 + 26.0; // Right margin for scannable QR card clear of 3PDT/pinstripe
     const double total_h = enc_h + margin * 2.0 + 14.0;
     const double ox = margin;
     const double oy = margin + 4.0;
@@ -236,11 +236,15 @@ std::string export_enclosure_decal_svg(
     s << "  <line x1=\"" << f2(mid_x) << "\" y1=\"" << f2(fy - 3.0) << "\" x2=\"" << f2(mid_x) << "\" y2=\"" << f2(fy + 3.0)
       << "\" stroke=\"" << xml_esc(cfg.text_hex) << "\" stroke-width=\"0.2\"/>\n";
 
-    // Optional QR Code in lower-right corner
+    // Optional QR Code placed cleanly in the right sheet margin (never collides with 3PDT nut or face pinstripe)
     if (cfg.include_qr) {
         const std::string payload = cfg.qr_payload.empty() ? ("tonegrid://" + cfg.title) : cfg.qr_payload;
         const QrMatrix qr = encode_qr_v2(payload);
-        s << qr_to_svg_group(qr, ox + enc_w - 16.5, oy + enc_h - 16.5, 12.5, "#111827");
+        const double qx = ox + enc_w + 5.0;
+        const double qy = oy + enc_h - 24.0;
+        s << qr_to_svg_group(qr, qx, qy, 20.0, "#111827");
+        s << "  <text x=\"" << f2(qx + 10.0) << "\" y=\"" << f2(qy + 23.0)
+          << "\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"1.8\" fill=\"#4B5563\">Preset QR</text>\n";
     }
 
     // 50 mm Calibration Ruler

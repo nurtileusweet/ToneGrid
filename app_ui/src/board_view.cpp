@@ -499,6 +499,20 @@ CanvasEditResult draw_interactive_board_canvas(
             3.0f);
     }
 
+    auto hole_heatmap_col = [&](int idx, ImU32 fallback) -> ImU32 {
+        if (!viewport.heatmap_enabled || !has_val_maps || idx < 0 || idx >= total_holes) return fallback;
+        const std::string& net = validation.hole_net_name[static_cast<std::size_t>(idx)];
+        const auto it = viewport.net_heat_0_to_1.find(net);
+        if (it == viewport.net_heat_0_to_1.end()) return fallback;
+        const float h = std::clamp(it->second, 0.0f, 1.0f);
+        if (h < 0.4f) {
+            const float t = h / 0.4f;
+            return IM_COL32(static_cast<int>(50 + t * 20), static_cast<int>(150 + t * 65), static_cast<int>(245 - t * 65), 240);
+        }
+        const float t = (h - 0.4f) / 0.6f;
+        return IM_COL32(static_cast<int>(70 + t * 180), static_cast<int>(215 - t * 150), static_cast<int>(180 - t * 155), 245);
+    };
+
     // 7. Copper strips / breadboard rails
     if (board.type() == layout::BoardType::Stripboard) {
         for (int r = 0; r < dims.rows; ++r) {
@@ -508,8 +522,8 @@ CanvasEditResult draw_interactive_board_canvas(
                 const ImVec2 p0 = grid_to_screen(board_origin, {c, r}, board.type(), cell_pitch);
                 const ImVec2 p1 = grid_to_screen(board_origin, {c + 1, r}, board.type(), cell_pitch);
 
-                ImU32 col = IM_COL32(174, 126, 66, 195);
-                float thickness = cell_pitch * 0.34f;
+                ImU32 col = hole_heatmap_col(idx0, IM_COL32(174, 126, 66, 195));
+                float thickness = viewport.heatmap_enabled ? (cell_pitch * 0.42f) : (cell_pitch * 0.34f);
                 if (is_hole_shorted(idx0)) {
                     col = colors::kDanger;
                     thickness = cell_pitch * 0.46f;
@@ -557,6 +571,11 @@ CanvasEditResult draw_interactive_board_canvas(
             const int idx = board.hole_index({c, r});
             if (board.has_track_cut({c, r})) {
                 const float s = cell_pitch * 0.28f;
+                if (viewport.build_guide_enabled && viewport.build_guide_step == 0) {
+                    // Step 1 (Track Cuts): vivid amber beacon ring around every copper track cut!
+                    dl->AddCircleFilled(hp, s + 6.0f * viewport.zoom, IM_COL32(250, 204, 21, 75), 18);
+                    dl->AddCircle(hp, s + 6.0f * viewport.zoom, IM_COL32(250, 204, 21, 255), 18, 2.2f);
+                }
                 dl->AddCircleFilled(hp, s + 1.5f, IM_COL32(196, 44, 42, 255), 16);
                 dl->AddLine(ImVec2(hp.x - s, hp.y - s), ImVec2(hp.x + s, hp.y + s), IM_COL32(255, 240, 240, 255), 2.0f);
                 dl->AddLine(ImVec2(hp.x + s, hp.y - s), ImVec2(hp.x - s, hp.y + s), IM_COL32(255, 240, 240, 255), 2.0f);
@@ -587,6 +606,7 @@ CanvasEditResult draw_interactive_board_canvas(
     }
 
     // 9. Jumper wires
+    const bool highlight_jumpers = (viewport.build_guide_enabled && viewport.build_guide_step == 1);
     for (const auto& j : board.jumpers()) {
         if (!board.in_bounds(j.a) || !board.in_bounds(j.b)) continue;
         const ImVec2 pa = grid_to_screen(board_origin, j.a, board.type(), cell_pitch);
@@ -594,11 +614,17 @@ CanvasEditResult draw_interactive_board_canvas(
         const int idx = board.hole_index(j.a);
         const ImU32 col = is_hole_shorted(idx)
                               ? colors::kDanger
-                              : (is_hole_highlighted(idx) ? IM_COL32(110, 235, 255, 255) : IM_COL32(242, 128, 48, 255));
+                              : (highlight_jumpers
+                                     ? IM_COL32(250, 204, 21, 255)
+                                     : (is_hole_highlighted(idx) ? IM_COL32(110, 235, 255, 255)
+                                                                 : IM_COL32(242, 128, 48, 255)));
+        if (highlight_jumpers) {
+            dl->AddLine(pa, pb, IM_COL32(250, 204, 21, 95), 9.0f * viewport.zoom);
+        }
         dl->AddLine(pa, pb, IM_COL32(14, 16, 20, 170), 5.5f * viewport.zoom);
-        dl->AddLine(pa, pb, col, 3.0f * viewport.zoom);
-        dl->AddCircleFilled(pa, 3.8f * viewport.zoom, col, 12);
-        dl->AddCircleFilled(pb, 3.8f * viewport.zoom, col, 12);
+        dl->AddLine(pa, pb, col, (highlight_jumpers ? 4.0f : 3.0f) * viewport.zoom);
+        dl->AddCircleFilled(pa, (highlight_jumpers ? 5.2f : 3.8f) * viewport.zoom, col, 12);
+        dl->AddCircleFilled(pb, (highlight_jumpers ? 5.2f : 3.8f) * viewport.zoom, col, 12);
     }
 
     // Live rubber-band wire preview while drawing
@@ -702,6 +728,22 @@ CanvasEditResult draw_interactive_board_canvas(
                 6.0f,
                 0,
                 2.2f);
+            // Polarity / pinout callout badges during Capacitor (Step 4) & Diode/Transistor (Step 5) build stages
+            const bool show_polarity =
+                (viewport.build_guide_step == 5 &&
+                 (comp.type == "Diode" || comp.type == "BJT" || comp.type == "JFET" || comp.type == "MOSFET")) ||
+                (viewport.build_guide_step == 4 && comp.type == "C" &&
+                 infer_footprint("C", comp.value_label) == "ELECTROLYTIC");
+            if (show_polarity) {
+                for (std::size_t pi = 0; pi < comp.pins.size() && pi < pts.size(); ++pi) {
+                    std::string tag = comp.pins[pi].pin_name;
+                    if (comp.type == "Diode") tag = (pi == 0) ? "+" : "K";
+                    else if (comp.type == "C") tag = (pi == 0) ? "+" : "-";
+                    const ImVec2 p = pts[pi];
+                    dl->AddCircleFilled(ImVec2(p.x + 8.0f, p.y - 8.0f), 6.5f, IM_COL32(18, 20, 30, 235), 10);
+                    dl->AddText(ImVec2(p.x + 4.5f, p.y - 14.5f), IM_COL32(250, 204, 21, 255), tag.c_str());
+                }
+            }
         } else if (viewport.build_guide_enabled && !build_active) {
             // Subtle dim mask over inactive parts so current build step pops visually
             const float pad = 6.0f * viewport.zoom;

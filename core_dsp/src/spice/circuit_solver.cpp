@@ -1616,6 +1616,13 @@ bool CircuitSolver::build(
 }
 
 void CircuitSolver::reset_state() noexcept {
+    impl_->sag_envelope = 0.0;
+    impl_->supply_voltage = std::max(1.5, impl_->nominal_supply_voltage * impl_->battery_scale);
+    const double rail_scale = std::clamp(impl_->battery_scale, 0.15, 2.2);
+    for (auto& oa : impl_->opamps) {
+        oa.rail_voltage = std::max(0.4, oa.base_rail_voltage * rail_scale);
+    }
+
     if (impl_->dc_solution.size() == static_cast<Eigen::Index>(impl_->system_size)) {
         impl_->solution = impl_->dc_solution;
         impl_->prev_solution = impl_->dc_solution;

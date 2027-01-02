@@ -414,8 +414,9 @@ int main() {
     // 11. v2.0 QR Code v2, Smart BOM (E12 substitutions + Store CSVs) & Enclosure Designer
     {
         const QrMatrix qr = encode_qr_v2("tonegrid://jcm800");
-        if (qr.size != 25 || !qr.get(0, 0) || !qr.get(24, 0) || !qr.get(0, 24)) {
-            std::cerr << "FAIL: QR v2 finder patterns invalid\n";
+        if (qr.size != 25 || !qr.get(0, 0) || !qr.get(24, 0) || !qr.get(0, 24) ||
+            !qr.get(8, 17) || !qr.get(18, 18)) {
+            std::cerr << "FAIL: QR v2 finder / dark-module / alignment patterns invalid\n";
             return 1;
         }
 
@@ -429,6 +430,14 @@ int main() {
             .id = "C1", .type = "C", .value = "68n", .footprint = "FILM",
             .pins = {{"a", "out"}, {"b", "0"}}
         });
+        std::unordered_map<std::string, SchematicPlacementHint> hints;
+        hints["R1"] = SchematicPlacementHint{.gx = 0.0f, .gy = 0.0f, .rotation = 0};
+        hints["C1"] = SchematicPlacementHint{.gx = 4.0f, .gy = 3.0f, .rotation = 90};
+        const std::string svg_custom = export_schematic_svg(proj, &hints);
+        if (svg_custom.find("transform=\"rotate(90 ") == std::string::npos) {
+            std::cerr << "FAIL: export_schematic_svg did not honor layout_hints rotation\n";
+            return 1;
+        }
         const SmartBomReport bom = generate_smart_bom(proj);
         if (bom.total_parts != 2 || bom.estimated_total_usd <= 14.0 || bom.items.empty()) {
             std::cerr << "FAIL: generate_smart_bom returned invalid totals\n";

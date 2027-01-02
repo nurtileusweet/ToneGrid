@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 
 #include "tonegrid/layout/board.hpp"
 #include "tonegrid/layout/psim_project.hpp"
@@ -11,6 +12,12 @@ namespace tonegrid::layout {
 enum class EnclosureType : std::uint8_t {
     Hammond1590B = 0,  // 60.5 x 112.5 mm
     Hammond1590BB = 1, // 94.5 x 120.0 mm
+};
+
+struct SchematicPlacementHint {
+    float gx = 0.0f;
+    float gy = 0.0f;
+    int rotation = 0; // 0, 90, 180, 270 degrees
 };
 
 // Generates a 1:1 physical-millimeter SVG (exact 2.54 mm hole pitch) of a Stripboard layout.
@@ -28,7 +35,11 @@ enum class EnclosureType : std::uint8_t {
     const LayoutNetlist& netlist,
     EnclosureType enclosure = EnclosureType::Hammond1590B);
 
-// Generates a clean printable vector SVG schematic & BOM summary of a .psim project.
-[[nodiscard]] std::string export_schematic_svg(const PsimProject& project);
+// Generates a clean printable IEEE vector SVG schematic of a .psim project.
+// If `layout_hints` is provided (from the Design canvas), component positions and rotations
+// match the user's schematic arrangement verbatim; otherwise uses signal-flow auto-layout.
+[[nodiscard]] std::string export_schematic_svg(
+    const PsimProject& project,
+    const std::unordered_map<std::string, SchematicPlacementHint>* layout_hints = nullptr);
 
 } // namespace tonegrid::layout

@@ -65,10 +65,13 @@ void DiLooper::process_rt(float* mono_samples, std::uint32_t frame_count, double
     }
 
     const auto st = static_cast<LooperState>(state_.load(std::memory_order_acquire));
+    const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
+    const std::uint32_t max_rec_frames = static_cast<std::uint32_t>(
+        std::min<std::size_t>(kMaxFrames, static_cast<std::size_t>(sr * 16.0)));
+
     if (st == LooperState::Recording) {
         std::uint32_t wp = loop_frames_.load(std::memory_order_relaxed);
-        const std::uint32_t cap = static_cast<std::uint32_t>(kMaxFrames);
-        const std::uint32_t to_copy = std::min(frame_count, (wp < cap) ? (cap - wp) : 0U);
+        const std::uint32_t to_copy = std::min(frame_count, (wp < max_rec_frames) ? (max_rec_frames - wp) : 0U);
         for (std::uint32_t i = 0; i < to_copy; ++i) {
             const float s = mono_samples[i];
             buffer_[wp + i] = std::isfinite(s) ? s : 0.0f;
@@ -78,7 +81,7 @@ void DiLooper::process_rt(float* mono_samples, std::uint32_t frame_count, double
         play_pos_.store(wp, std::memory_order_relaxed);
 
         // Auto-transition to seamless playback when buffer reaches 16s cap
-        if (wp >= cap) {
+        if (wp >= max_rec_frames) {
             play_pos_.store(0, std::memory_order_release);
             state_.store(static_cast<std::uint8_t>(LooperState::Playing), std::memory_order_release);
         }
@@ -87,22 +90,23 @@ void DiLooper::process_rt(float* mono_samples, std::uint32_t frame_count, double
         if (len < 256U) {
             return;
         }
-        const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
+        // True overlap-add seam crossfade: effective loop length is (len - fade),
+        // blending tail [eff_len .. len) smoothly into head [0 .. fade) so the tail is never played twice.
         const std::uint32_t fade = std::min<std::uint32_t>(
-            len / 4U,
+            len / 8U,
             static_cast<std::uint32_t>(std::max(16.0, sr * 0.005)));
+        const std::uint32_t eff_len = (len > fade * 2U) ? (len - fade) : len;
 
-        std::uint32_t rp = play_pos_.load(std::memory_order_relaxed) % len;
+        std::uint32_t rp = play_pos_.load(std::memory_order_relaxed) % eff_len;
         for (std::uint32_t i = 0; i < frame_count; ++i) {
             float sample = buffer_[rp];
-            // Apply symmetric 5 ms edge crossfade at the loop seam to eliminate clicks
-            if (rp < fade) {
+            if (eff_len < len && rp < fade) {
                 const float t = static_cast<float>(rp) / static_cast<float>(fade);
-                const std::uint32_t tail_idx = len - fade + rp;
+                const std::uint32_t tail_idx = eff_len + rp;
                 sample = buffer_[rp] * t + buffer_[tail_idx] * (1.0f - t);
             }
             mono_samples[i] = sample;
-            if (++rp >= len) {
+            if (++rp >= eff_len) {
                 rp = 0;
             }
         }

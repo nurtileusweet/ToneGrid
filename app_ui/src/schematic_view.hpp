@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -15,6 +16,20 @@ namespace tonegrid::ui {
 enum class SchematicTool : std::uint8_t {
     Select = 0,
     Wire = 1,
+    Probe = 2,
+};
+
+struct SchematicNodeTelemetry {
+    float dc_bias_v = 0.0f;
+    float vpp = 0.0f;
+    bool clipping = false;
+};
+
+struct SchematicTelemetryOverlay {
+    bool valid = false;
+    std::unordered_map<std::string, SchematicNodeTelemetry> nets;
+    std::string active_wave_net;
+    std::array<float, 256> waveform{};
 };
 
 struct SchematicPlacement {
@@ -35,6 +50,8 @@ struct SchematicViewport {
     float zoom = 1.0f;
     bool paper_mode = true; // True = bright graph paper ("как на бумажке"), False = dark CAD blueprint
     bool show_net_labels = true;
+    bool heatmap_enabled = false;
+    std::string probed_net_name;
     SchematicTool tool = SchematicTool::Select;
     std::string selected_component_id;              // Primary selected item (shown in Properties)
     std::unordered_set<std::string> selected_ids;   // Full multi-selection set (box select / Shift+click)
@@ -69,6 +86,7 @@ struct SchematicViewport {
 
 struct SchematicEditResult {
     bool project_mutated = false; // Electrical or topology edit -> rebuild SPICE & board
+    bool probe_net_changed = false;
     int dropped_catalog_index = -1;
     int dropped_template_index = -1;
     float dropped_gx = 0.0f;
@@ -95,6 +113,7 @@ SchematicEditResult draw_interactive_schematic_canvas(
     layout::PsimProject& project,
     SchematicViewport& viewport,
     ImVec2 canvas_size,
-    const std::function<void()>& on_before_mutate = nullptr);
+    const std::function<void()>& on_before_mutate = nullptr,
+    const SchematicTelemetryOverlay* telemetry = nullptr);
 
 } // namespace tonegrid::ui

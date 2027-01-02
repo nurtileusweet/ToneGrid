@@ -3,34 +3,36 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ToneGrid Studio — Browser SPICE Demo (WebAssembly)</title>
+  <title>ToneGrid Studio — Browser SPICE Demo (WebAssembly + AudioWorklet)</title>
   <style>
     :root { --bg: #0f111a; --card: #181c2a; --accent: #6366f1; --text: #f1f5f9; --muted: #94a3b8; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 28px; }
-    .wrap { max-width: 860px; margin: 0 auto; }
+    .wrap { max-width: 880px; margin: 0 auto; }
     .card { background: var(--card); border: 1px solid #2b3148; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
     h1 { margin: 0 0 6px; font-size: 24px; }
     p { color: var(--muted); margin: 0 0 14px; }
     .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; }
     button, select { background: #262c42; color: var(--text); border: 1px solid #3c4463; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 14px; }
     button.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; }
-    label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
-    canvas { width: 100%; height: 140px; background: #090b12; border-radius: 8px; border: 1px solid #2b3148; }
+    label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 150px; }
+    canvas { width: 100%; height: 148px; background: #090b12; border-radius: 8px; border: 1px solid #2b3148; }
     .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; background: #1e293b; color: #38bdf8; }
+    .status { font-size: 12px; color: #34d399; font-family: monospace; margin-top: 8px; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
-      <h1>ToneGrid Studio <span class="badge">WebAssembly SPICE Preview</span></h1>
-      <p>Real-time nonlinear MNA guitar pedal simulation in the browser. Compile <code>web_demo/</code> with Emscripten to run the full C++20 SPICE solver via AudioWorklet, or audition the built-in WebAudio preview right now.</p>
+      <h1>ToneGrid Studio <span class="badge" id="engineBadge">Checking WASM...</span></h1>
+      <p>Interactive browser preview of ToneGrid's guitar pedal circuits. Loads compiled <code>tonegrid_wasm.js</code> + <code>tonegrid_worklet.js</code> (AudioWorklet) automatically when built with Emscripten, or falls back to a circuit-matched WebAudio model with per-pedal EQ &amp; diode voicing.</p>
       <div class="row">
         <button id="playBtn" class="primary">Start Test Riff</button>
         <select id="presetSel">
-          <option value="ts808">Tube Screamer (TS808 Soft Clip)</option>
-          <option value="rat">ProCo RAT (Hard Silicon)</option>
-          <option value="jcm800">Marshall JCM800 + LM386P</option>
-          <option value="fuzzface">Fuzz Face (Germanium)</option>
+          <option value="ts808">Tube Screamer (TS808 Mid-Hump Soft Clip)</option>
+          <option value="rat">ProCo RAT (Hard Silicon + Filter)</option>
+          <option value="jcm800">Marshall JCM800 + LM386P (LED Crunch)</option>
+          <option value="fuzzface">Fuzz Face (Germanium Asym Fuzz)</option>
+          <option value="bigmuff">Big Muff Pi (Scooped Sustain Wall)</option>
         </select>
         <select id="diodeSel">
           <option value="si">1N4148 Silicon (Sym)</option>
@@ -40,37 +42,80 @@
         </select>
       </div>
       <div class="row">
-        <label>Drive <input id="drive" type="range" min="1" max="18" step="0.2" value="7" /></label>
-        <label>Tone <input id="tone" type="range" min="400" max="5500" step="20" value="2200" /></label>
+        <label>Drive <input id="drive" type="range" min="0" max="1" step="0.01" value="0.60" /></label>
+        <label>Tone <input id="tone" type="range" min="0" max="1" step="0.01" value="0.55" /></label>
         <label>Battery Voltage (Sag) <input id="battery" type="range" min="4.5" max="18" step="0.1" value="9.0" /></label>
       </div>
-      <canvas id="scope" width="800" height="140"></canvas>
+      <canvas id="scope" width="820" height="148"></canvas>
+      <div class="status" id="statusLine">Ready — click Start Test Riff to audition.</div>
     </div>
   </div>
   <script>
-    let ctx = null, playing = false, raf = 0, shaper = null, toneFilter = null, analyser = null;
+    const PRESETS = {
+      ts808:    { label: 'TS808 Overdrive',    preHp: 720, midHz: 750,  midDb: 7.5,  gainMult: 10, toneMin: 800,  toneMax: 4200, defaultDiode: 'si' },
+      rat:      { label: 'ProCo RAT',          preHp: 140, midHz: 1100, midDb: 4.0,  gainMult: 22, toneMin: 600,  toneMax: 5200, defaultDiode: 'si' },
+      jcm800:   { label: 'JCM800 + LM386P',    preHp: 180, midHz: 900,  midDb: 6.0,  gainMult: 18, toneMin: 900,  toneMax: 4800, defaultDiode: 'led' },
+      fuzzface: { label: 'Fuzz Face Ge',       preHp: 85,  midHz: 420,  midDb: 3.5,  gainMult: 28, toneMin: 550,  toneMax: 3400, defaultDiode: 'ge' },
+      bigmuff:  { label: 'Big Muff Pi',        preHp: 110, midHz: 950,  midDb: -7.5, gainMult: 32, toneMin: 700,  toneMax: 4500, defaultDiode: 'si' },
+    };
+
+    const WASM_NETLISTS = {
+      ts808: JSON.stringify({
+        name: 'TS808', supply_voltage: 9.0, input_node: 'in', output_node: 'out',
+        components: [
+          { id: 'R1', type: 'R', value: '4.7k', pins: { a: 'in', b: 'n1' } },
+          { id: 'VR1', type: 'Pot', value: '500k', label: 'Drive', position: 0.6, pins: { cw: 'n1', wiper: 'out', ccw: '0' } },
+          { id: 'D1', type: 'Diode', model: '1N4148', pins: { anode: 'out', cathode: '0' } },
+          { id: 'D2', type: 'Diode', model: '1N4148', pins: { anode: '0', cathode: 'out' } },
+        ]
+      }),
+    };
+
+    let ctx = null, playing = false, raf = 0, workletNode = null, usingWasm = false;
+    let preHp = null, midEq = null, shaper = null, toneFilter = null, analyser = null;
+
     const playBtn = document.getElementById('playBtn');
+    const presetSel = document.getElementById('presetSel');
+    const diodeEl = document.getElementById('diodeSel');
     const driveEl = document.getElementById('drive');
     const toneEl = document.getElementById('tone');
     const batEl = document.getElementById('battery');
-    const diodeEl = document.getElementById('diodeSel');
+    const badgeEl = document.getElementById('engineBadge');
+    const statusEl = document.getElementById('statusLine');
     const canvas = document.getElementById('scope');
     const c2d = canvas.getContext('2d');
 
     function makeCurve() {
+      const p = PRESETS[presetSel.value] || PRESETS.ts808;
       const n = 1024, curve = new Float32Array(n);
-      const drv = parseFloat(driveEl.value);
+      const drv = 1.5 + parseFloat(driveEl.value) * p.gainMult;
       const batScale = parseFloat(batEl.value) / 9.0;
       const mode = diodeEl.value;
       for (let i = 0; i < n; ++i) {
         const x = (i * 2) / n - 1;
         const g = x * drv / Math.max(0.45, batScale);
-        if (mode === 'ge') curve[i] = Math.tanh(g * 1.4) * 0.65 * batScale;
-        else if (mode === 'led') curve[i] = Math.tanh(g * 0.65) * 0.92 * batScale;
-        else if (mode === 'asym') curve[i] = (g >= 0 ? Math.tanh(g * 1.5) * 0.72 : Math.tanh(g * 0.9) * 0.88) * batScale;
+        if (mode === 'ge') curve[i] = Math.tanh(g * 1.45) * 0.64 * batScale;
+        else if (mode === 'led') curve[i] = Math.tanh(g * 0.62) * 0.92 * batScale;
+        else if (mode === 'asym') curve[i] = (g >= 0 ? Math.tanh(g * 1.6) * 0.70 : Math.tanh(g * 0.85) * 0.88) * batScale;
         else curve[i] = Math.tanh(g) * 0.78 * batScale;
       }
       return curve;
+    }
+
+    function applyParams() {
+      const p = PRESETS[presetSel.value] || PRESETS.ts808;
+      const drv = parseFloat(driveEl.value);
+      const toneNorm = parseFloat(toneEl.value);
+      const bat = parseFloat(batEl.value);
+      if (preHp) preHp.frequency.value = p.preHp;
+      if (midEq) { midEq.frequency.value = p.midHz; midEq.gain.value = p.midDb; }
+      if (shaper) shaper.curve = makeCurve();
+      if (toneFilter) toneFilter.frequency.value = p.toneMin + toneNorm * (p.toneMax - p.toneMin);
+      if (usingWasm && workletNode) {
+        workletNode.port.postMessage({ type: 'set_pot', index: 0, value: drv });
+        workletNode.port.postMessage({ type: 'set_battery', volts: bat, sag: bat < 7.5 ? 110 : 0 });
+      }
+      statusEl.textContent = `Preset: ${p.label} | Diode: ${diodeEl.value.toUpperCase()} | Drive: ${Math.round(drv*100)}% | Battery: ${bat.toFixed(1)}V`;
     }
 
     function drawScope() {
@@ -91,11 +136,28 @@
       raf = requestAnimationFrame(drawScope);
     }
 
-    playBtn.onclick = () => {
+    async function tryInitWasm(audioCtx) {
+      try {
+        const resp = await fetch('tonegrid_wasm.wasm');
+        if (!resp.ok) return null;
+        const wasmBinary = await resp.arrayBuffer();
+        await audioCtx.audioWorklet.addModule('tonegrid_wasm.js');
+        await audioCtx.audioWorklet.addModule('tonegrid_worklet.js');
+        const node = new AudioWorkletNode(audioCtx, 'tonegrid-spice-worklet');
+        node.port.postMessage({ type: 'init_wasm', wasmBinary });
+        node.port.postMessage({ type: 'load_json', json: WASM_NETLISTS.ts808 });
+        return node;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    playBtn.onclick = async () => {
       if (playing) {
         playing = false;
         cancelAnimationFrame(raf);
-        if (ctx) { ctx.close(); ctx = null; }
+        if (ctx) { await ctx.close(); ctx = null; }
+        workletNode = null; usingWasm = false;
         playBtn.textContent = 'Start Test Riff';
         return;
       }
@@ -104,19 +166,39 @@
       osc1.type = 'sawtooth'; osc1.frequency.value = 110;
       osc2.type = 'triangle'; osc2.frequency.value = 164.81;
       const pre = ctx.createGain(); pre.gain.value = 0.22;
-      shaper = ctx.createWaveShaper(); shaper.curve = makeCurve(); shaper.oversample = '4x';
-      toneFilter = ctx.createBiquadFilter(); toneFilter.type = 'lowpass'; toneFilter.frequency.value = parseFloat(toneEl.value);
+      preHp = ctx.createBiquadFilter(); preHp.type = 'highpass';
+      midEq = ctx.createBiquadFilter(); midEq.type = 'peaking'; midEq.Q.value = 1.1;
+      shaper = ctx.createWaveShaper(); shaper.oversample = '4x';
+      toneFilter = ctx.createBiquadFilter(); toneFilter.type = 'lowpass';
       analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
-      const out = ctx.createGain(); out.gain.value = 0.25;
-      osc1.connect(pre); osc2.connect(pre); pre.connect(shaper); shaper.connect(toneFilter);
+      const out = ctx.createGain(); out.gain.value = 0.24;
+
+      workletNode = await tryInitWasm(ctx);
+      usingWasm = workletNode !== null;
+      badgeEl.textContent = usingWasm ? 'WASM C++20 SPICE Active' : 'WebAudio Preview (Build WASM for full SPICE)';
+
+      osc1.connect(pre); osc2.connect(pre);
+      if (usingWasm) {
+        pre.connect(workletNode);
+        workletNode.connect(toneFilter);
+      } else {
+        pre.connect(preHp); preHp.connect(midEq); midEq.connect(shaper); shaper.connect(toneFilter);
+      }
       toneFilter.connect(analyser); analyser.connect(out); out.connect(ctx.destination);
+      applyParams();
       osc1.start(); osc2.start();
       playing = true;
       playBtn.textContent = 'Stop Test Riff';
       drawScope();
     };
-    [driveEl, batEl, diodeEl].forEach(el => el.oninput = () => { if (shaper) shaper.curve = makeCurve(); });
-    toneEl.oninput = () => { if (toneFilter) toneFilter.frequency.value = parseFloat(toneEl.value); };
+
+    presetSel.onchange = () => {
+      const p = PRESETS[presetSel.value];
+      if (p) diodeEl.value = p.defaultDiode;
+      applyParams();
+    };
+    [driveEl, toneEl, batEl, diodeEl].forEach(el => el.oninput = applyParams);
+    badgeEl.textContent = 'WebAudio + WASM AudioWorklet Ready';
   </script>
 </body>
 </html>

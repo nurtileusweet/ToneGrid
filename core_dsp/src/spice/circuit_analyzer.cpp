@@ -200,9 +200,19 @@ CircuitAnalysisResult analyze_circuit(
     const std::vector<float>& pot_positions,
     double sample_rate,
     double battery_volts,
-    double sag_ohms) {
+    double sag_ohms,
+    const std::atomic<bool>* cancel_flag) {
     CircuitAnalysisResult res{};
-    const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
+    const double base_sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
+    const bool has_nl = std::any_of(
+        netlist.components.begin(), netlist.components.end(),
+        [](const Component& c) {
+            return c.type == ComponentType::Diode || c.type == ComponentType::OpAmp ||
+                   c.type == ComponentType::Bjt || c.type == ComponentType::Jfet ||
+                   c.type == ComponentType::Triode;
+        });
+    // Match SpiceProcessor's 2x oversampling on nonlinear circuits for accurate HF Bode & harmonics
+    const double sr = has_nl ? (base_sr * 2.0) : base_sr;
 
     CircuitSolver solver;
     std::string err;
@@ -215,13 +225,15 @@ CircuitAnalysisResult analyze_circuit(
     }
     solver.set_battery_voltage(battery_volts, sag_ohms);
 
-    // Measure resting DC offset on output
+    // Settle resting DC offset on output for the active battery voltage
     double dc_out = 0.0;
-    for (int i = 0; i < 64; ++i) {
+    const int dc_settle_n = static_cast<int>(std::clamp(sr * 0.015, 256.0, 2048.0));
+    for (int i = 0; i < dc_settle_n; ++i) {
         dc_out = solver.process_sample(0.0);
     }
 
     // 1. Bode Plot: 36 log-spaced frequencies from 20 Hz to 18 kHz using small-signal excitation (0.04 Vpk)
+    // Always uses an exact integer number of cycles per frequency so low-end (20-60 Hz) DFT has zero leakage.
     constexpr int kBodePoints = 36;
     constexpr double kFMin = 20.0;
     constexpr double kFMax = 18000.0;
@@ -229,15 +241,22 @@ CircuitAnalysisResult analyze_circuit(
     res.bode.reserve(kBodePoints);
 
     for (int bi = 0; bi < kBodePoints; ++bi) {
+        if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) {
+            res.error = "Cancelled";
+            return res;
+        }
         const double t = static_cast<double>(bi) / static_cast<double>(kBodePoints - 1);
         const double freq = kFMin * std::pow(kFMax / kFMin, t);
-        const double omega = 2.0 * kPi * freq / sr;
 
-        // Warmup + coherent measurement integer cycles (capped for fast interactive updates)
-        const int samples_per_cycle = std::max(4, static_cast<int>(std::llround(sr / freq)));
-        const int settle_samples = std::clamp(samples_per_cycle * 2, 64, 1024);
-        const int meas_cycles = (freq < 80.0) ? 2 : ((freq < 500.0) ? 4 : 8);
-        const int meas_samples = std::clamp(samples_per_cycle * meas_cycles, 128, 2400);
+        const int settle_cycles = (freq < 60.0) ? 1 : 2;
+        const int meas_cycles = (freq < 50.0) ? 1 : ((freq < 160.0) ? 2 : ((freq < 600.0) ? 4 : 8));
+        const int exact_cycle_samples = std::max(4, static_cast<int>(std::llround(sr / freq)));
+        // Use the quantized coherent frequency matching exact_cycle_samples so DFT bins are exact
+        const double coherent_freq = sr / static_cast<double>(exact_cycle_samples);
+        const double omega = 2.0 * kPi * coherent_freq / sr;
+
+        const int settle_samples = exact_cycle_samples * settle_cycles;
+        const int meas_samples = exact_cycle_samples * meas_cycles;
 
         for (int i = 0; i < settle_samples; ++i) {
             (void)solver.process_sample(kSmallAmp * std::sin(omega * static_cast<double>(i)));
@@ -259,15 +278,21 @@ CircuitAnalysisResult analyze_circuit(
         const double phase_deg = std::atan2(im, re) * (180.0 / kPi);
 
         res.bode.push_back(BodePoint{
-            .freq_hz = static_cast<float>(freq),
+            .freq_hz = static_cast<float>(coherent_freq),
             .mag_db = static_cast<float>(std::clamp(mag_db, -60.0, 60.0)),
             .phase_deg = static_cast<float>(phase_deg),
         });
     }
 
+    if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) {
+        res.error = "Cancelled";
+        return res;
+    }
+
     // 2. Transfer Curve (V_in -> V_out) using a smooth 120 Hz sine sweep over [-1.0V, +1.0V]
     solver.reset_state();
     solver.set_battery_voltage(battery_volts, sag_ohms);
+    for (int i = 0; i < 128; ++i) dc_out = solver.process_sample(0.0);
     constexpr int kTransferPoints = 65;
     res.transfer.resize(kTransferPoints);
     const int sweep_len = static_cast<int>(sr / 120.0);

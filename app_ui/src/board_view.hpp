@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "imgui.h"
@@ -37,9 +38,11 @@ struct CanvasViewport {
     layout::GridPos drag_anchor_hole{};
     std::vector<layout::GridPos> drag_orig_pins;
 
-    // v2.0.0 Continuity Probe ("Режим прозвонки") & Step-by-Step Build Guide
+    // v2.0.0 Continuity Probe ("Режим прозвонки"), Voltage Heatmap & Step-by-Step Build Guide
     int continuity_island_id = -1;
     std::string continuity_net_name;
+    bool heatmap_enabled = false;
+    std::unordered_map<std::string, float> net_heat_0_to_1; // Net name -> normalized heat (0..1)
     bool build_guide_enabled = false;
     int build_guide_step = 0; // 0=Cuts, 1=Jumpers, 2=ICs, 3=Resistors, 4=Caps, 5=Diodes/Transistors, 6=Pots/Off-Board
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -93,6 +94,7 @@ struct CircuitAnalysisResult {
     const std::vector<float>& pot_positions,
     double sample_rate = 48000.0,
     double battery_volts = 9.0,
-    double sag_ohms = 0.0);
+    double sag_ohms = 0.0,
+    const std::atomic<bool>* cancel_flag = nullptr);
 
 } // namespace tonegrid::dsp::spice

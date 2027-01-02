@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +20,7 @@ enum class LooperState : std::uint8_t {
 // with a 5 ms crossfade so the player can put the guitar down and tweak knobs/mods with both hands.
 class DiLooper {
 public:
-    static constexpr std::size_t kMaxFrames = 48000ULL * 16ULL; // 16s at 48kHz (~3 MB, allocated once)
+    static constexpr std::size_t kMaxFrames = 96000ULL * 16ULL; // Full 16s even at 96 kHz (~6 MB, allocated once)
 
     static_assert(std::atomic<std::uint8_t>::is_always_lock_free,
                   "DiLooper requires lock-free atomic<uint8_t>");
@@ -50,6 +51,10 @@ public:
     [[nodiscard]] double loop_seconds(double sample_rate) const noexcept {
         const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
         return static_cast<double>(loop_frames_.load(std::memory_order_acquire)) / sr;
+    }
+    [[nodiscard]] static double max_seconds(double sample_rate) noexcept {
+        const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
+        return std::min(16.0, static_cast<double>(kMaxFrames) / sr);
     }
 
     // Audio thread ONLY: strictly lock-free and allocation-free.

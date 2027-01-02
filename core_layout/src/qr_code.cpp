@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <limits>
 #include <sstream>
 
 namespace tonegrid::layout {
@@ -22,11 +23,11 @@ std::uint8_t gf_mul(std::uint8_t a, std::uint8_t b) noexcept {
     return res;
 }
 
-// Version 2-L: 34 data codewords, 10 EC codewords (total 44 codewords)
+// Version 2-L: 34 data codewords, 10 EC codewords (total 44 codewords).
+// True GF(256) generator polynomial of degree 10: prod_{i=0..9}(x - alpha^i), excl. leading 1.
 std::array<std::uint8_t, 10> rs_encode_10(const std::array<std::uint8_t, 34>& data) noexcept {
-    // Generator polynomial of degree 10 in GF(256): prod_{i=0..9}(x - alpha^i)
     static constexpr std::array<std::uint8_t, 10> kGen = {
-        251, 67, 46, 61, 118, 70, 64, 94, 32, 45
+        216, 194, 159, 111, 199, 94, 95, 113, 157, 193
     };
     std::array<std::uint8_t, 10> rem{};
     for (std::uint8_t d : data) {
@@ -39,19 +40,96 @@ std::array<std::uint8_t, 10> rs_encode_10(const std::array<std::uint8_t, 34>& da
     return rem;
 }
 
+bool mask_condition(int mask_id, int x, int y) noexcept {
+    switch (mask_id) {
+    case 0: return ((x + y) % 2) == 0;
+    case 1: return (y % 2) == 0;
+    case 2: return (x % 3) == 0;
+    case 3: return ((x + y) % 3) == 0;
+    case 4: return (((y / 2) + (x / 3)) % 2) == 0;
+    case 5: return (((x * y) % 2) + ((x * y) % 3)) == 0;
+    case 6: return ((((x * y) % 2) + ((x * y) % 3)) % 2) == 0;
+    case 7: return ((((x + y) % 2) + ((x * y) % 3)) % 2) == 0;
+    default: return false;
+    }
+}
+
+// Compute 15-bit ISO-18004 format word for ECC Level L (01) + 3-bit mask_id (0..7)
+std::uint16_t format_bits_l(int mask_id) noexcept {
+    const std::uint16_t data = static_cast<std::uint16_t>((0b01U << 3U) | (static_cast<unsigned>(mask_id) & 0x7U));
+    std::uint16_t rem = static_cast<std::uint16_t>(data << 10U);
+    constexpr std::uint16_t kBchPoly = 0x537U; // x^10 + x^8 + x^5 + x^4 + x^2 + x + 1
+    for (int i = 14; i >= 10; --i) {
+        if ((rem >> i) & 1U) {
+            rem ^= static_cast<std::uint16_t>(kBchPoly << (i - 10));
+        }
+    }
+    return static_cast<std::uint16_t>(((data << 10U) | rem) ^ 0x5412U);
+}
+
+// Standard ISO-18004 mask penalty score (lower is better for scanner reliability)
+int evaluate_penalty(const std::vector<std::uint8_t>& m, int size) noexcept {
+    auto at = [&](int x, int y) { return m[static_cast<std::size_t>(y * size + x)] != 0; };
+    int penalty = 0;
+
+    // Rule 1: 5+ consecutive same-color modules in rows/columns
+    for (int y = 0; y < size; ++y) {
+        int run = 1;
+        for (int x = 1; x < size; ++x) {
+            if (at(x, y) == at(x - 1, y)) {
+                ++run;
+            } else {
+                if (run >= 5) penalty += 3 + (run - 5);
+                run = 1;
+            }
+        }
+        if (run >= 5) penalty += 3 + (run - 5);
+    }
+    for (int x = 0; x < size; ++x) {
+        int run = 1;
+        for (int y = 1; y < size; ++y) {
+            if (at(x, y) == at(x, y - 1)) {
+                ++run;
+            } else {
+                if (run >= 5) penalty += 3 + (run - 5);
+                run = 1;
+            }
+        }
+        if (run >= 5) penalty += 3 + (run - 5);
+    }
+
+    // Rule 2: 2x2 solid blocks
+    for (int y = 0; y < size - 1; ++y) {
+        for (int x = 0; x < size - 1; ++x) {
+            const bool c = at(x, y);
+            if (c == at(x + 1, y) && c == at(x, y + 1) && c == at(x + 1, y + 1)) {
+                penalty += 3;
+            }
+        }
+    }
+
+    // Rule 4: Dark/light balance deviation from 50%
+    int dark = 0;
+    for (std::uint8_t v : m) {
+        if (v) ++dark;
+    }
+    const int total = size * size;
+    const int pct = (dark * 100) / total;
+    penalty += (std::abs(pct - 50) / 5) * 10;
+    return penalty;
+}
+
 } // namespace
 
 QrMatrix encode_qr_v2(std::string_view payload) {
     constexpr int kSize = 25;
-    QrMatrix qr{};
-    qr.size = kSize;
-    qr.modules.assign(static_cast<std::size_t>(kSize * kSize), 0);
+    std::vector<std::uint8_t> base_mod(static_cast<std::size_t>(kSize * kSize), 0);
     std::vector<std::uint8_t> is_func(static_cast<std::size_t>(kSize * kSize), 0);
 
-    auto set_func = [&](int x, int y, bool dark) {
+    auto set_func = [&](std::vector<std::uint8_t>& mods, int x, int y, bool dark) {
         if (x < 0 || y < 0 || x >= kSize || y >= kSize) return;
         const std::size_t idx = static_cast<std::size_t>(y * kSize + x);
-        qr.modules[idx] = dark ? 1U : 0U;
+        mods[idx] = dark ? 1U : 0U;
         is_func[idx] = 1U;
     };
 
@@ -63,7 +141,7 @@ QrMatrix encode_qr_v2(std::string_view payload) {
                 if (x < 0 || y < 0 || x >= kSize || y >= kSize) continue;
                 const int dist = std::max(std::abs(dx - 3), std::abs(dy - 3));
                 const bool dark = (dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6) && (dist != 2);
-                set_func(x, y, dark);
+                set_func(base_mod, x, y, dark);
             }
         }
     };
@@ -77,29 +155,29 @@ QrMatrix encode_qr_v2(std::string_view payload) {
     for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
             const int dist = std::max(std::abs(dx), std::abs(dy));
-            set_func(18 + dx, 18 + dy, dist != 1);
+            set_func(base_mod, 18 + dx, 18 + dy, dist != 1);
         }
     }
 
     // 3. Timing patterns
     for (int i = 8; i < kSize - 8; ++i) {
-        set_func(i, 6, (i % 2) == 0);
-        set_func(6, i, (i % 2) == 0);
+        set_func(base_mod, i, 6, (i % 2) == 0);
+        set_func(base_mod, 6, i, (i % 2) == 0);
     }
 
-    // 4. Reserve format information bits + dark module
-    set_func(8, kSize - 8, true);
+    // 4. Reserve format information bits + dark module at (8, 4*V + 9) = (8, 17)
+    set_func(base_mod, 8, kSize - 8, true);
     for (int i = 0; i <= 8; ++i) {
         if (i != 6) {
-            set_func(8, i, false);
-            set_func(i, 8, false);
+            set_func(base_mod, 8, i, false);
+            set_func(base_mod, i, 8, false);
         }
     }
     for (int i = 0; i < 8; ++i) {
-        set_func(kSize - 1 - i, 8, false);
+        set_func(base_mod, kSize - 1 - i, 8, false);
     }
     for (int i = 0; i < 7; ++i) {
-        set_func(8, kSize - 1 - i, false);
+        set_func(base_mod, 8, kSize - 1 - i, false);
     }
 
     // 5. Encode payload into 34 data codewords (Byte mode = 0100, 8-bit length, max 32 bytes)
@@ -137,7 +215,8 @@ QrMatrix encode_qr_v2(std::string_view payload) {
     std::copy(data_cw.begin(), data_cw.end(), all_cw.begin());
     std::copy(ec_cw.begin(), ec_cw.end(), all_cw.begin() + 34);
 
-    // 6. Place data & EC bits in standard zig-zag order with Mask 0 ((x + y) % 2 == 0)
+    // 6. Place raw unmasked data + EC bits in standard zig-zag order
+    std::vector<std::uint8_t> raw_data = base_mod;
     std::size_t bit_idx = 0;
     const std::size_t total_bits = all_cw.size() * 8;
     for (int right = kSize - 1; right >= 1; right -= 2) {
@@ -155,24 +234,50 @@ QrMatrix encode_qr_v2(std::string_view payload) {
                     bit = ((cw >> (7 - (bit_idx % 8))) & 1U) != 0;
                     ++bit_idx;
                 }
-                // Apply Mask 0: invert if (x + y) % 2 == 0
-                if (((x + y) % 2) == 0) bit = !bit;
-                qr.modules[idx] = bit ? 1U : 0U;
+                raw_data[idx] = bit ? 1U : 0U;
             }
         }
     }
 
-    // 7. Write Format Information for ECC Level L (01) + Mask 0 (000) -> 15-bit BCH + mask = 0x77C4
-    constexpr std::uint16_t kFmtLMask0 = 0x77C4U;
-    auto fmt_bit = [&](int i) { return ((kFmtLMask0 >> i) & 1U) != 0; };
-    for (int i = 0; i <= 5; ++i) set_func(8, i, fmt_bit(i));
-    set_func(8, 7, fmt_bit(6));
-    set_func(8, 8, fmt_bit(7));
-    set_func(7, 8, fmt_bit(8));
-    for (int i = 9; i < 15; ++i) set_func(14 - i, 8, fmt_bit(i));
-    for (int i = 0; i < 8; ++i) set_func(kSize - 1 - i, 8, fmt_bit(i));
-    for (int i = 8; i < 15; ++i) set_func(8, kSize - 15 + i, fmt_bit(i));
+    // 7. Evaluate all 8 standard ISO-18004 masks and pick the lowest-penalty scannable matrix
+    int best_penalty = std::numeric_limits<int>::max();
+    std::vector<std::uint8_t> best_mod;
 
+    for (int mask_id = 0; mask_id < 8; ++mask_id) {
+        std::vector<std::uint8_t> cand = raw_data;
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                const std::size_t idx = static_cast<std::size_t>(y * kSize + x);
+                if (!is_func[idx] && mask_condition(mask_id, x, y)) {
+                    cand[idx] ^= 1U;
+                }
+            }
+        }
+
+        // Write 15-bit Format Information for ECC Level L + mask_id
+        const std::uint16_t fmt = format_bits_l(mask_id);
+        auto fmt_bit = [&](int i) { return ((fmt >> i) & 1U) != 0; };
+        auto write_fmt = [&](int x, int y, bool dark) {
+            cand[static_cast<std::size_t>(y * kSize + x)] = dark ? 1U : 0U;
+        };
+        for (int i = 0; i <= 5; ++i) write_fmt(8, i, fmt_bit(i));
+        write_fmt(8, 7, fmt_bit(6));
+        write_fmt(8, 8, fmt_bit(7));
+        write_fmt(7, 8, fmt_bit(8));
+        for (int i = 9; i < 15; ++i) write_fmt(14 - i, 8, fmt_bit(i));
+        for (int i = 0; i < 8; ++i) write_fmt(kSize - 1 - i, 8, fmt_bit(i));
+        for (int i = 8; i < 15; ++i) write_fmt(8, kSize - 15 + i, fmt_bit(i));
+
+        const int p = evaluate_penalty(cand, kSize);
+        if (p < best_penalty) {
+            best_penalty = p;
+            best_mod = std::move(cand);
+        }
+    }
+
+    QrMatrix qr{};
+    qr.size = kSize;
+    qr.modules = std::move(best_mod);
     return qr;
 }
 
@@ -183,7 +288,7 @@ std::string qr_to_svg_group(
     double size_mm,
     const char* dark_color) {
     if (qr.size <= 0 || size_mm <= 0.0) return {};
-    const int quiet = 2;
+    const int quiet = 4; // ISO-18004 standard 4-module quiet zone for reliable phone scanning
     const double cell = size_mm / static_cast<double>(qr.size + quiet * 2);
 
     auto f2 = [](double v) {

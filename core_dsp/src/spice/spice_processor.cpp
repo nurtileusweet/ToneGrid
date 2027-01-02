@@ -447,15 +447,22 @@ void SpiceProcessor::process_mono_in_place(
                 }
             }
 
-            const double dc_off = slot->dc_output_offset;
+            const bool track_dc = (std::fabs(bat_v - 9.0f) > 0.05f || sag_r > 0.5f || std::fabs(slot->dc_output_offset) > 0.02);
+            const double dc_alpha = track_dc
+                                        ? (1.0 - std::exp(-6.283185307179586 * 7.0 / std::max(1000.0, sr)))
+                                        : 0.0;
             if (slot->oversample_2x) {
                 for (std::uint32_t i = 0; i < sub; ++i) {
                     double u0 = 0.0;
                     double u1 = 0.0;
                     slot->halfband.upsample(static_cast<double>(mono_samples[offset + i]), u0, u1);
-                    const double y0 = slot->solver.process_sample(u0) - dc_off;
-                    const double y1 = slot->solver.process_sample(u1) - dc_off;
-                    const double v_out = slot->halfband.downsample(y0, y1);
+                    const double y0 = slot->solver.process_sample(u0);
+                    const double y1 = slot->solver.process_sample(u1);
+                    const double raw_out = slot->halfband.downsample(y0, y1);
+                    if (track_dc && std::isfinite(raw_out)) {
+                        slot->dc_output_offset += dc_alpha * (raw_out - slot->dc_output_offset);
+                    }
+                    const double v_out = raw_out - slot->dc_output_offset;
                     mono_samples[offset + i] = sanitize_spice_sample(v_out);
                     if (probe_valid) {
                         slot->probe_wave[wp & kWaveMask].store(
@@ -466,8 +473,12 @@ void SpiceProcessor::process_mono_in_place(
                 }
             } else {
                 for (std::uint32_t i = 0; i < sub; ++i) {
-                    const double v_out = slot->solver.process_sample(
-                        static_cast<double>(mono_samples[offset + i])) - dc_off;
+                    const double raw_out = slot->solver.process_sample(
+                        static_cast<double>(mono_samples[offset + i]));
+                    if (track_dc && std::isfinite(raw_out)) {
+                        slot->dc_output_offset += dc_alpha * (raw_out - slot->dc_output_offset);
+                    }
+                    const double v_out = raw_out - slot->dc_output_offset;
                     mono_samples[offset + i] = sanitize_spice_sample(v_out);
                     if (probe_valid) {
                         slot->probe_wave[wp & kWaveMask].store(
