@@ -16,6 +16,7 @@ enum class CanvasTool : std::uint8_t {
     Select = 0,
     Wire = 1,
     TrackCut = 2,
+    Continuity = 3,
 };
 
 struct CanvasViewport {
@@ -35,10 +36,17 @@ struct CanvasViewport {
     std::string dragging_id;
     layout::GridPos drag_anchor_hole{};
     std::vector<layout::GridPos> drag_orig_pins;
+
+    // v2.0.0 Continuity Probe ("Режим прозвонки") & Step-by-Step Build Guide
+    int continuity_island_id = -1;
+    std::string continuity_net_name;
+    bool build_guide_enabled = false;
+    int build_guide_step = 0; // 0=Cuts, 1=Jumpers, 2=ICs, 3=Resistors, 4=Caps, 5=Diodes/Transistors, 6=Pots/Off-Board
 };
 
 struct CanvasEditResult {
     bool board_mutated = false;
+    bool continuity_beep_triggered = false;
     int dropped_catalog_index = -1;
     layout::GridPos dropped_hole{};
     std::string deleted_component_id;

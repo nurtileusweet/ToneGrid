@@ -319,6 +319,32 @@ CanvasEditResult draw_interactive_board_canvas(
             }
         }
 
+        // Handle Continuity Probe tool ("Режим прозвонки"): lock island + list connected pins + trigger beep
+        if (viewport.tool == CanvasTool::Continuity && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && has_snap_hole && has_val_maps) {
+            const int idx = board.hole_index(snap_hole);
+            const int isl = validation.hole_island_id[static_cast<std::size_t>(idx)];
+            if (isl >= 0) {
+                viewport.continuity_island_id = isl;
+                viewport.continuity_net_name = validation.hole_net_name[static_cast<std::size_t>(idx)];
+                std::string pins_summary;
+                int pin_hits = 0;
+                for (const auto& c : board.components()) {
+                    for (const auto& p : c.pins) {
+                        if (board.in_bounds(p.pos) &&
+                            validation.hole_island_id[static_cast<std::size_t>(board.hole_index(p.pos))] == isl) {
+                            if (pin_hits > 0) pins_summary += ", ";
+                            pins_summary += c.id + "." + p.pin_name;
+                            ++pin_hits;
+                        }
+                    }
+                }
+                result.continuity_beep_triggered = true;
+                result.status_message = "BEEP! Net [" +
+                                        (viewport.continuity_net_name == "0" ? std::string("GND") : viewport.continuity_net_name) +
+                                        "] (" + std::to_string(pin_hits) + " pins): " + pins_summary;
+            }
+        }
+
         // Handle tools on left click / drag
         if (viewport.tool == CanvasTool::Select) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -434,6 +460,10 @@ CanvasEditResult draw_interactive_board_canvas(
                 }
             }
         }
+    }
+
+    if (viewport.continuity_island_id >= 0) {
+        hovered_islands.insert(viewport.continuity_island_id);
     }
 
     auto is_hole_highlighted = [&](int idx) -> bool {
@@ -623,10 +653,23 @@ CanvasEditResult draw_interactive_board_canvas(
     const bool show_full_values = viewport.show_values || (viewport.zoom >= 1.40f);
 
     // 11. Placed components with realistic vector graphics
+    auto matches_build_step = [&](const std::string& type) -> bool {
+        if (!viewport.build_guide_enabled) return true;
+        switch (viewport.build_guide_step) {
+        case 2: return (type == "OpAmp" || type == "IC" || type == "Tube");
+        case 3: return (type == "R");
+        case 4: return (type == "C");
+        case 5: return (type == "Diode" || type == "BJT" || type == "JFET" || type == "MOSFET");
+        case 6: return (type == "Pot" || type == "Switch");
+        default: return false; // Steps 0 (Cuts) & 1 (Jumpers) highlight board cuts / wires
+        }
+    };
+
     for (const auto& comp : board.components()) {
         if (comp.pins.empty()) continue;
 
         const bool is_selected = (comp.id == viewport.selected_component_id);
+        const bool build_active = matches_build_step(comp.type);
         std::vector<ImVec2> pts;
         pts.reserve(comp.pins.size());
         float cx = 0.0f;
@@ -644,6 +687,30 @@ CanvasEditResult draw_interactive_board_canvas(
         }
         cx /= static_cast<float>(pts.size());
         cy /= static_cast<float>(pts.size());
+
+        if (viewport.build_guide_enabled && build_active) {
+            const float pad = 12.0f * viewport.zoom;
+            dl->AddRectFilled(
+                ImVec2(min_x - pad, min_y - pad),
+                ImVec2(max_x + pad, max_y + pad),
+                IM_COL32(250, 204, 21, 52),
+                6.0f);
+            dl->AddRect(
+                ImVec2(min_x - pad, min_y - pad),
+                ImVec2(max_x + pad, max_y + pad),
+                IM_COL32(250, 204, 21, 235),
+                6.0f,
+                0,
+                2.2f);
+        } else if (viewport.build_guide_enabled && !build_active) {
+            // Subtle dim mask over inactive parts so current build step pops visually
+            const float pad = 6.0f * viewport.zoom;
+            dl->AddRectFilled(
+                ImVec2(min_x - pad, min_y - pad),
+                ImVec2(max_x + pad, max_y + pad),
+                IM_COL32(15, 17, 24, 140),
+                4.0f);
+        }
 
         if (is_selected) {
             const float pad = 11.0f * viewport.zoom;

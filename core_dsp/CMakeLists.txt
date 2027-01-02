@@ -92,6 +92,7 @@ set(CORE_DSP_SOURCES
     src/builtin_irs.cpp
     src/di_library.cpp
     src/di_player.cpp
+    src/di_looper.cpp
     src/engine.cpp
     src/ir_convolver.cpp
     src/nam_processor.cpp
@@ -99,10 +100,12 @@ set(CORE_DSP_SOURCES
     src/spectrum_analyzer.cpp
     src/tuner.cpp
     src/wav_recorder.cpp
+    src/spice/circuit_analyzer.cpp
     src/spice/circuit_solver.cpp
     src/spice/mna_solver.cpp
     src/spice/netlist.cpp
     src/spice/spice_processor.cpp
+    src/spice/tone_matcher.cpp
 )
 
 add_library(core_dsp STATIC ${CORE_DSP_SOURCES})

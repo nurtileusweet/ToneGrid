@@ -84,6 +84,7 @@ add_executable(ToneGrid WIN32
     src/schematic_view.cpp
     src/spectrum_view.cpp
     src/theme.cpp
+    src/v2_lab_panels.cpp
     "${TONEGRID_GENERATED_DIR}/tonegrid.rc"
     src/widgets.cpp
 )

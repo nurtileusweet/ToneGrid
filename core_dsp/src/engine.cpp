@@ -289,6 +289,19 @@ const WavRecorder& Engine::wav_recorder() const noexcept {
     return wav_recorder_;
 }
 
+DiLooper& Engine::di_looper() noexcept {
+    return di_looper_;
+}
+
+const DiLooper& Engine::di_looper() const noexcept {
+    return di_looper_;
+}
+
+void Engine::trigger_continuity_beep() noexcept {
+    const double sr = (config_.sample_rate > 0.0) ? config_.sample_rate : 48000.0;
+    continuity_beep_samples_.store(static_cast<std::uint32_t>(sr * 0.075), std::memory_order_release);
+}
+
 void Engine::process_duplex(
     const float* input,
     std::uint32_t input_channels,
@@ -365,6 +378,9 @@ void Engine::process_duplex(
 
         // Feed lock-free chromatic tuner directly from clean input stage
         tuner_.push_samples(mono_work_buffer_.data(), chunk);
+
+        // Pre-chain Dry DI Mini-Looper (records dry guitar or loops it into the SPICE chain)
+        di_looper_.process_rt(mono_work_buffer_.data(), chunk, sr);
 
         // 2. Real-Time SPICE Pedalboard Chain (Slot 0 -> Slot 1 -> Slot 2 -> Slot 3, BEFORE NAM)
         const bool spice_fully_bypassed = (spice_wet_blend_ <= 0.0f && target_spice_wet <= 0.0f);
@@ -544,7 +560,20 @@ void Engine::process_duplex(
 
             const float ab_out =
                 circuit_out * (1.0f - ab_ref_blend_) + ref_matched * ab_ref_blend_;
-            const float mono_out = monitor_enabled ? sanitize_sample(ab_out) : 0.0f;
+            float mono_out = monitor_enabled ? sanitize_sample(ab_out) : 0.0f;
+
+            // Optional synthesized multimeter continuity beep (lock-free, zero allocs)
+            std::uint32_t beep_rem = continuity_beep_samples_.load(std::memory_order_relaxed);
+            if (beep_rem > 0U) {
+                constexpr double kBeepHz = 2400.0;
+                constexpr double kTwoPi = 6.28318530717958647692;
+                const float beep_env = (beep_rem < 240U) ? (static_cast<float>(beep_rem) / 240.0f) : 1.0f;
+                const float beep_sig = static_cast<float>(std::sin(continuity_beep_phase_)) * 0.14f * beep_env;
+                continuity_beep_phase_ += kTwoPi * kBeepHz / sr;
+                if (continuity_beep_phase_ >= kTwoPi) continuity_beep_phase_ -= kTwoPi;
+                mono_out = std::clamp(mono_out + beep_sig, -0.98f, 0.98f);
+                continuity_beep_samples_.store(beep_rem - 1U, std::memory_order_relaxed);
+            }
             recorder_scratch_buffer_[i] = mono_out;
 
             const float abs_out = std::fabs(mono_out);

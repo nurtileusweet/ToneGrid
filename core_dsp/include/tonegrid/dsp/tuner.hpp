@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace tonegrid::dsp {
 
@@ -19,9 +20,10 @@ struct TunerReading {
 // Lock-free, zero-allocation real-time chromatic guitar/bass tuner (YIN pitch detector).
 // Audio thread pushes mono input samples into a fixed power-of-2 ring buffer;
 // UI thread runs YIN difference + cumulative mean normalized difference + parabolic interpolation.
+// Supports 44.1 / 48 / 88.2 / 96 / 192 kHz down to bass E1 (41.2 Hz) via 8192-sample heap-preallocated ring.
 class ChromaticTuner {
 public:
-    static constexpr std::size_t kBufferSize = 2048;
+    static constexpr std::size_t kBufferSize = 8192;
 
     static_assert((kBufferSize & (kBufferSize - 1)) == 0, "kBufferSize must be power of 2");
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
@@ -38,13 +40,15 @@ public:
     [[nodiscard]] TunerReading analyze(double sample_rate) noexcept;
 
 private:
-    std::array<float, kBufferSize> ring_{};
+    static constexpr std::size_t kHalfSize = kBufferSize / 2;
+
+    // Pre-allocated once in constructor to keep Engine small on the stack while supporting 192 kHz bass.
+    std::vector<float> ring_;
     std::atomic<std::uint32_t> write_index_{0};
 
     // UI-thread pre-allocated YIN scratch buffers & smoothing state
-    static constexpr std::size_t kHalfSize = kBufferSize / 2;
-    std::array<float, kBufferSize> window_buf_{};
-    std::array<float, kHalfSize> yin_buf_{};
+    std::vector<float> window_buf_;
+    std::vector<float> yin_buf_;
     float smoothed_freq_hz_ = 0.0f;
     bool has_lock_ = false;
 };

@@ -35,6 +35,7 @@
 #include "spectrum_view.hpp"
 #include "theme.hpp"
 #include "tonegrid_version.hpp"
+#include "v2_lab_panels.hpp"
 #include "widgets.hpp"
 #include "tonegrid/dsp/builtin_irs.hpp"
 #include "tonegrid/dsp/di_library.hpp"
@@ -56,6 +57,7 @@ enum class WorkspaceMode : std::uint8_t {
     Breadboard = 1,
     Stripboard = 2,
     Simulate = 3,
+    Lab = 4,
 };
 
 ID3D11Device* g_pd3dDevice = nullptr;
@@ -73,6 +75,7 @@ float g_pendingDpiScale = 0.0f;
 bool g_closeRequested = false;
 bool g_allowImmediateDestroy = false;
 bool g_audioDevicesChanged = false;
+ULONGLONG g_audioDevicesChangedTick = 0;
 std::vector<std::wstring> g_droppedFiles;
 std::vector<RECT> g_topbar_interactive_rects;
 
@@ -241,7 +244,9 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_DEVICECHANGE: {
+        // Debounce rapid Windows PnP device notifications (~250 ms)
         g_audioDevicesChanged = true;
+        g_audioDevicesChangedTick = GetTickCount64();
         return 0;
     }
     case WM_CLOSE: {
@@ -611,6 +616,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     tonegrid::ui::PartCategory selected_category = tonegrid::ui::PartCategory::All;
     tonegrid::ui::CanvasViewport canvas_viewport{};
     tonegrid::ui::SchematicViewport schematic_viewport{};
+    tonegrid::ui::V2LabState v2_lab_state{};
     schematic_viewport.paper_mode = app_settings.paper_mode;
     tonegrid::layout::StripboardStyle stripboard_style =
         (app_settings.stripboard_style == 2) ? tonegrid::layout::StripboardStyle::Pedal1590BB
@@ -1142,9 +1148,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
             dsp_engine.wav_recorder().drain_to_storage();
         }
 
-        // USB Audio Interface Hot-Plug Detection (WM_DEVICECHANGE)
-        if (g_audioDevicesChanged) {
+        // USB Audio Interface Hot-Plug Detection (WM_DEVICECHANGE with 250ms debounce + graceful disconnect)
+        if (g_audioDevicesChanged && (GetTickCount64() - g_audioDevicesChangedTick) >= 250ULL) {
             g_audioDevicesChanged = false;
+            const bool was_running = audio_io.status().running;
             std::string prev_cap;
             std::string prev_pb;
             if (selected_capture >= 0 &&
@@ -1156,18 +1163,40 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 prev_pb = audio_io.playback_devices()[static_cast<std::size_t>(selected_playback)].name;
             }
             if (audio_io.refresh_devices()) {
+                bool cap_found = false;
+                bool pb_found = false;
                 selected_capture = audio_io.default_capture_index();
                 selected_playback = audio_io.default_playback_index();
                 const auto& caps = audio_io.capture_devices();
                 for (std::size_t i = 0; i < caps.size(); ++i) {
-                    if (caps[i].name == prev_cap) { selected_capture = static_cast<int>(i); break; }
+                    if (caps[i].name == prev_cap) {
+                        selected_capture = static_cast<int>(i);
+                        cap_found = true;
+                        break;
+                    }
                 }
                 const auto& pbs = audio_io.playback_devices();
                 for (std::size_t i = 0; i < pbs.size(); ++i) {
-                    if (pbs[i].name == prev_pb) { selected_playback = static_cast<int>(i); break; }
+                    if (pbs[i].name == prev_pb) {
+                        selected_playback = static_cast<int>(i);
+                        pb_found = true;
+                        break;
+                    }
                 }
-                tonegrid::ui::log_info("Audio device list refreshed after WM_DEVICECHANGE.");
-                status_toast = "Audio devices updated (hot-plug)";
+                if (was_running && (!cap_found || !pb_found)) {
+                    audio_io.stop();
+                    const bool reopened = audio_io.start_duplex(
+                        selected_capture, selected_playback,
+                        kBufferOptions[static_cast<std::size_t>(selected_buffer_idx)],
+                        exclusive_mode);
+                    status_toast = reopened
+                                       ? "USB audio device unplugged — switched to default device"
+                                       : "USB audio device unplugged — stream stopped cleanly";
+                    tonegrid::ui::log_warn(status_toast);
+                } else {
+                    tonegrid::ui::log_info("Audio device list refreshed after WM_DEVICECHANGE.");
+                    status_toast = "Audio devices updated (hot-plug)";
+                }
             }
         }
 
@@ -1394,6 +1423,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 mode_button("Stripboard", WorkspaceMode::Stripboard);
                 ImGui::SameLine(0.0f, 4.0f);
                 mode_button("Simulate", WorkspaceMode::Simulate);
+                ImGui::SameLine(0.0f, 4.0f);
+                mode_button("Lab", WorkspaceMode::Lab);
 
                 // Right-aligned studio controls + native-style window controls (-, [], x)
                 constexpr float kWinBtnsW = 132.0f; // 3 x 44px
@@ -2236,6 +2267,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                         } else if (canvas_viewport.tool == tonegrid::ui::CanvasTool::TrackCut) {
                             canvas_viewport.tool = tonegrid::ui::CanvasTool::Select;
                         }
+                        ImGui::SameLine(0.0f, 3.0f);
+                        tool_btn("Beep", tonegrid::ui::CanvasTool::Continuity);
 
                         ImGui::SameLine(0.0f, 6.0f);
                         if (ImGui::Button("Route")) {
@@ -2268,7 +2301,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     ImGui::EndChild();
                     ImGui::PopStyleColor();
 
-                    // Infinite Canvas Viewport with Drag-and-Drop, Wire, Cut, Rotate, Delete + Undo snapshot
+                    // v2.0.0 Step-by-Step DIY Build Guide & Continuity Probe Bar
+                    tonegrid::ui::draw_build_guide_bar(v2_lab_state, canvas_viewport, active_board, fonts);
+
+                    // Infinite Canvas Viewport with Drag-and-Drop, Wire, Cut, Continuity, Rotate, Delete + Undo snapshot
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     EditorSnapshot pre_board_snap{
                         .project = active_project,
@@ -2277,6 +2313,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     };
                     const auto canvas_edit = tonegrid::ui::draw_interactive_board_canvas(
                         active_board, active_validation, canvas_viewport, ImVec2(avail.x, avail.y - 24.0f));
+                    if (canvas_edit.continuity_beep_triggered) {
+                        dsp_engine.trigger_continuity_beep();
+                        if (!canvas_edit.status_message.empty()) {
+                            status_toast = canvas_edit.status_message;
+                        }
+                    }
                     schematic_viewport.selected_component_id = canvas_viewport.selected_component_id;
                     if (!canvas_viewport.dragging_component) {
                         board_drag_undo_pushed = false;
@@ -2945,6 +2987,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
                     ImGui::Separator();
 
+                    // v2.0.0 Pre-Chain Dry DI Mini-Looper
+                    tonegrid::ui::draw_di_looper_strip(
+                        dsp_engine,
+                        status.sample_rate > 0 ? static_cast<double>(status.sample_rate) : dsp_engine.config().sample_rate,
+                        fonts);
+                    ImGui::Separator();
+
                     // Signal Source & DI Library
                     ImGui::PushFont(fonts.semibold);
                     ImGui::TextUnformatted("Signal Source & DI Library (-18 dBFS Auto-Level)");
@@ -3444,6 +3493,45 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     ImGui::EndChild();
                 }
                 ImGui::EndChild();
+            } else if (active_mode == WorkspaceMode::Lab) {
+                tonegrid::ui::V2LabCallbacks lab_cb{};
+                lab_cb.apply_netlist = [&](const tonegrid::dsp::spice::CircuitNetlist& mod_net, const std::string& toast) {
+                    const double sr = (status.sample_rate > 0) ? static_cast<double>(status.sample_rate)
+                                                               : dsp_engine.config().sample_rate;
+                    tonegrid::dsp::spice::SpiceProcessor::PreparedCircuit prepared;
+                    std::string err;
+                    if (tonegrid::dsp::spice::SpiceProcessor::prepare_from_netlist(mod_net, sr, prepared, err)) {
+                        dsp_engine.spice_slot(0).install_prepared(std::move(prepared));
+                        status_toast = toast;
+                    } else {
+                        status_toast = "Mod Lab error: " + err;
+                    }
+                };
+                lab_cb.save_text_file = [&](const std::string& content, const wchar_t* filter,
+                                            const wchar_t* def_ext, const wchar_t* title_w, const std::string& kind) {
+                    const std::wstring p = save_file_dialog(hwnd, filter, def_ext, title_w);
+                    if (!p.empty()) {
+                        std::ofstream ofs(std::filesystem::path(p), std::ios::binary | std::ios::trunc);
+                        if (ofs.is_open()) {
+                            ofs << content;
+                            status_toast = "Exported " + kind + ": " +
+                                           wide_to_utf8(std::filesystem::path(p).filename().wstring());
+                        } else {
+                            status_toast = "Failed to write " + kind;
+                        }
+                    }
+                };
+                lab_cb.trigger_beep = [&]() { dsp_engine.trigger_continuity_beep(); };
+
+                tonegrid::ui::draw_v2_lab_workspace(
+                    v2_lab_state,
+                    dsp_engine,
+                    active_project,
+                    active_layout_netlist,
+                    active_board,
+                    status.sample_rate > 0 ? static_cast<double>(status.sample_rate) : dsp_engine.config().sample_rate,
+                    fonts,
+                    lab_cb);
             }
             ImGui::EndChild(); // ##WorkspaceBody
             ImGui::PopStyleVar();

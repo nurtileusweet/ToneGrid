@@ -13,6 +13,8 @@
 #include "tonegrid/dsp/builtin_irs.hpp"
 #include "tonegrid/dsp/di_library.hpp"
 #include "tonegrid/dsp/engine.hpp"
+#include "tonegrid/dsp/spice/circuit_analyzer.hpp"
+#include "tonegrid/dsp/spice/tone_matcher.hpp"
 
 namespace {
 
@@ -705,6 +707,133 @@ int main() {
                 std::cerr << "FAIL: Built-in IR output silent for " << info.name << "\n";
                 return 1;
             }
+        }
+    }
+
+    // 18. v2.0 High Sample-Rate Chromatic Tuner (96 kHz Bass E1 41.2 Hz & Guitar E2 82.4 Hz)
+    {
+        struct HiRateCase { double hz; double sr; const char* name; };
+        const HiRateCase cases[] = {
+            {41.2034, 96000.0, "E1"},
+            {82.4069, 96000.0, "E2"},
+        };
+        for (const auto& tc : cases) {
+            auto t_eng = std::make_unique<Engine>();
+            t_eng->prepare(EngineConfig{.sample_rate = tc.sr, .max_block_size = 512});
+            t_eng->set_signal_source(SignalSource::LiveGuitar);
+            t_eng->set_bypass_monitoring(true);
+            std::vector<float> in_blk(512, 0.0f);
+            std::vector<float> out_blk(512, 0.0f);
+            for (int b = 0; b < 12; ++b) {
+                for (int i = 0; i < 512; ++i) {
+                    in_blk[static_cast<std::size_t>(i)] =
+                        0.4f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * tc.hz *
+                                                           static_cast<double>(b * 512 + i) / tc.sr));
+                }
+                t_eng->process_duplex(in_blk.data(), 1, out_blk.data(), 1, 512);
+            }
+            const auto rd = t_eng->tuner().analyze(tc.sr);
+            if (!rd.valid || std::string(rd.note_name.data()) != tc.name || std::fabs(rd.cents) > 5.0f) {
+                std::cerr << "FAIL: 96kHz Tuner failed on " << tc.name
+                          << " (got valid=" << rd.valid << " note=" << rd.note_name.data()
+                          << " hz=" << rd.frequency_hz << " cents=" << rd.cents << ")\n";
+                return 1;
+            }
+        }
+    }
+
+    // 19. v2.0 Pre-Chain Dry DI Mini-Looper + Continuity Multimeter Beep
+    {
+        auto l_eng = std::make_unique<Engine>();
+        l_eng->prepare(EngineConfig{.sample_rate = 48000.0, .max_block_size = 256});
+        l_eng->set_signal_source(SignalSource::LiveGuitar);
+        l_eng->set_bypass_monitoring(true);
+
+        std::vector<float> in_blk(256, 0.0f);
+        std::vector<float> out_blk(256, 0.0f);
+        l_eng->di_looper().start_recording();
+        for (int b = 0; b < 4; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                in_blk[static_cast<std::size_t>(i)] = 0.35f * std::sin(2.0f * 3.14159265f * 440.0f *
+                                                                        static_cast<float>(b * 256 + i) / 48000.0f);
+            }
+            l_eng->process_duplex(in_blk.data(), 1, out_blk.data(), 1, 256);
+        }
+        l_eng->di_looper().stop_recording_and_play();
+        if (l_eng->di_looper().state() != LooperState::Playing || l_eng->di_looper().loop_frames() != 1024U) {
+            std::cerr << "FAIL: DiLooper failed to transition to Playing\n";
+            return 1;
+        }
+        // Now feed silence into live input — looper must still output looped dry DI!
+        std::fill(in_blk.begin(), in_blk.end(), 0.0f);
+        l_eng->process_duplex(in_blk.data(), 1, out_blk.data(), 1, 256);
+        float loop_peak = 0.0f;
+        for (float s : out_blk) loop_peak = std::max(loop_peak, std::fabs(s));
+        if (loop_peak < 0.2f) {
+            std::cerr << "FAIL: DiLooper output silent during loop playback (peak=" << loop_peak << ")\n";
+            return 1;
+        }
+
+        // Trigger continuity beep on silent input and verify audible beep pulse
+        l_eng->di_looper().clear();
+        l_eng->trigger_continuity_beep();
+        l_eng->process_duplex(in_blk.data(), 1, out_blk.data(), 1, 256);
+        float beep_peak = 0.0f;
+        for (float s : out_blk) beep_peak = std::max(beep_peak, std::fabs(s));
+        if (beep_peak < 0.05f) {
+            std::cerr << "FAIL: Continuity beep was silent (peak=" << beep_peak << ")\n";
+            return 1;
+        }
+    }
+
+    // 20. v2.0 SPICE Analyzer (Bode + Transfer + Harmonics), Tolerances, Mod Diff & AI Tone Matcher
+    {
+        const char* clip_json = R"({
+            "name": "Simple Diode Clipper",
+            "supply_voltage": 9.0,
+            "input_node": "in",
+            "output_node": "out",
+            "components": [
+                {"id": "R1", "type": "R", "value": "10k", "pins": {"a": "in", "b": "out"}},
+                {"id": "C1", "type": "C", "value": "10n", "pins": {"a": "out", "b": "0"}},
+                {"id": "D1", "type": "Diode", "model": "1N4148", "pins": {"anode": "out", "cathode": "0"}},
+                {"id": "D2", "type": "Diode", "model": "1N4148", "pins": {"anode": "0", "cathode": "out"}}
+            ]
+        })";
+        spice::CircuitNetlist net;
+        std::string err;
+        if (!spice::parse_netlist_json(clip_json, net, err)) {
+            std::cerr << "FAIL: parse_netlist_json failed: " << err << "\n";
+            return 1;
+        }
+        const auto analysis = spice::analyze_circuit(net, {}, 48000.0, 9.0, 0.0);
+        if (!analysis.valid || analysis.bode.size() < 20 || analysis.transfer.size() < 32) {
+            std::cerr << "FAIL: analyze_circuit failed: " << analysis.error << "\n";
+            return 1;
+        }
+        const auto tol_net = spice::apply_component_tolerances(net, spice::ToleranceConfig{5.0, 10.0, 20.0}, 42U);
+        const auto diffs = spice::diff_netlists(net, tol_net);
+        if (diffs.empty()) {
+            std::cerr << "FAIL: apply_component_tolerances produced no differences\n";
+            return 1;
+        }
+        // Run Tone Matcher on 1 mutable part (C1) against synthetic bright target
+        std::vector<float> dry(2048, 0.0f);
+        std::vector<float> ref(2048, 0.0f);
+        for (std::size_t i = 0; i < dry.size(); ++i) {
+            const double t = static_cast<double>(i) / 48000.0;
+            dry[i] = static_cast<float>(0.3 * std::sin(2.0 * 3.14159265 * 440.0 * t) +
+                                        0.2 * std::sin(2.0 * 3.14159265 * 2200.0 * t));
+            ref[i] = std::tanh(dry[i] * 2.0f) * 0.5f;
+        }
+        spice::ToneMatchConfig tcfg{};
+        tcfg.mutable_component_ids = {"C1", "D1"};
+        tcfg.max_rounds = 1;
+        tcfg.sample_rate = 48000.0;
+        const auto mres = spice::run_tone_matcher(net, dry, ref, tcfg);
+        if (!mres.success || mres.evaluations < 2) {
+            std::cerr << "FAIL: run_tone_matcher failed: " << mres.error << "\n";
+            return 1;
         }
     }
 

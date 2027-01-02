@@ -1,7 +1,10 @@
 add_library(core_layout STATIC
     src/auto_router.cpp
     src/board.cpp
+    src/enclosure_designer.cpp
     src/psim_project.cpp
+    src/qr_code.cpp
+    src/smart_bom.cpp
     src/svg_exporter.cpp
     src/validator.cpp
 )

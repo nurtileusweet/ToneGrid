@@ -3,7 +3,10 @@
 
 #include "tonegrid/layout/auto_router.hpp"
 #include "tonegrid/layout/board.hpp"
+#include "tonegrid/layout/enclosure_designer.hpp"
 #include "tonegrid/layout/psim_project.hpp"
+#include "tonegrid/layout/qr_code.hpp"
+#include "tonegrid/layout/smart_bom.hpp"
 #include "tonegrid/layout/svg_exporter.hpp"
 #include "tonegrid/layout/validator.hpp"
 
@@ -397,8 +400,62 @@ int main() {
             return 1;
         }
         if (svg_sch.find("<svg") == std::string::npos || svg_sch.find("JCM800 Test Pedal") == std::string::npos ||
-            svg_sch.find("18.00V") == std::string::npos) {
-            std::cerr << "FAIL: Schematic SVG missing expected title/supply metadata\n";
+            svg_sch.find("18.00V") == std::string::npos || svg_sch.find("<polyline") == std::string::npos) {
+            std::cerr << "FAIL: IEEE Schematic SVG missing expected title/supply/wires\n";
+            return 1;
+        }
+        if (svg_top.find("tonegrid-qr") == std::string::npos ||
+            svg_1590b.find("tonegrid-qr") == std::string::npos) {
+            std::cerr << "FAIL: Stripboard/Drill SVG missing embedded QR code\n";
+            return 1;
+        }
+    }
+
+    // 11. v2.0 QR Code v2, Smart BOM (E12 substitutions + Store CSVs) & Enclosure Designer
+    {
+        const QrMatrix qr = encode_qr_v2("tonegrid://jcm800");
+        if (qr.size != 25 || !qr.get(0, 0) || !qr.get(24, 0) || !qr.get(0, 24)) {
+            std::cerr << "FAIL: QR v2 finder patterns invalid\n";
+            return 1;
+        }
+
+        PsimProject proj;
+        proj.meta.name = "Smart BOM Test";
+        proj.components.push_back(PsimComponent{
+            .id = "R1", .type = "R", .value = "4.8k", .footprint = "AXIAL",
+            .pins = {{"a", "in"}, {"b", "out"}}
+        });
+        proj.components.push_back(PsimComponent{
+            .id = "C1", .type = "C", .value = "68n", .footprint = "FILM",
+            .pins = {{"a", "out"}, {"b", "0"}}
+        });
+        const SmartBomReport bom = generate_smart_bom(proj);
+        if (bom.total_parts != 2 || bom.estimated_total_usd <= 14.0 || bom.items.empty()) {
+            std::cerr << "FAIL: generate_smart_bom returned invalid totals\n";
+            return 1;
+        }
+        const std::string tayda = export_smart_bom_csv(bom, BomStoreFormat::TaydaCsv);
+        const std::string chipdip = export_smart_bom_csv(bom, BomStoreFormat::ChipDipCsv);
+        if (tayda.find("Quantity,Part Type") == std::string::npos ||
+            chipdip.find("R1") == std::string::npos) {
+            std::cerr << "FAIL: export_smart_bom_csv missing expected headers/parts\n";
+            return 1;
+        }
+
+        EnclosureDesignConfig ecfg{};
+        ecfg.box_size = PedalBoxSize::Box125B;
+        ecfg.knob_style = KnobStyle::Davies1900H;
+        ecfg.title = "JCM800 Mini";
+        const auto clr = check_enclosure_clearance(ecfg, rc_netlist, 15, 10);
+        if (!clr.fits) {
+            std::cerr << "FAIL: 15x10 stripboard should fit inside 125B enclosure\n";
+            return 1;
+        }
+        const std::string decal = export_enclosure_decal_svg(ecfg, rc_netlist);
+        if (decal.find("JCM800 Mini") == std::string::npos ||
+            decal.find("tonegrid-qr") == std::string::npos ||
+            decal.find("50.0 mm") == std::string::npos) {
+            std::cerr << "FAIL: Enclosure decal SVG missing title, QR, or 50mm ruler\n";
             return 1;
         }
     }

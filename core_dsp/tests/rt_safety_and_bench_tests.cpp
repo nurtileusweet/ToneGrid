@@ -183,27 +183,38 @@ int main() {
         }
         // Warmup one block so FFTConvolver / internal state is steady
         engine.wav_recorder().start_recording(48000.0);
+        engine.di_looper().start_recording();
         engine.set_ab_auto_level(true);
+        engine.spice_slot(0).set_probe_node(1);
+        engine.spice_slot(0).set_battery_sag(6.2f, 95.0f);
+        engine.trigger_continuity_beep();
         engine.process_duplex(in_buf.data(), 1, out_buf.data(), 2, 64);
 
         SpectrumAnalyzer::SpectrumSnapshot snap{};
+        ProbeSnapshot probe_snap{};
         {
             ScopedRtNoAllocGuard guard;
             engine.spice_slot(0).set_pot_position(0, 0.72f);
             engine.spice_slot(1).set_pot_position(0, 0.65f);
+            engine.spice_slot(0).set_battery_sag(5.8f, 120.0f);
             engine.set_spice_slot_bypass(2, true);
+            engine.trigger_continuity_beep();
             for (int b = 0; b < 8; ++b) {
                 engine.process_duplex(in_buf.data(), 1, out_buf.data(), 2, 64);
             }
+            engine.di_looper().stop_recording_and_play();
+            engine.process_duplex(in_buf.data(), 1, out_buf.data(), 2, 64);
+            engine.spice_slot(0).get_probe_snapshot(probe_snap);
             engine.spectrum_analyzer().compute_snapshot(48000.0, snap);
             (void)engine.tuner().analyze(48000.0);
 
             if (g_trapped_new_calls != 0) {
-                std::cerr << "FAIL: Audio callback / SpectrumAnalyzer / Tuner allocated heap memory ("
+                std::cerr << "FAIL: Audio callback / Looper / Probe / Beep / Tuner allocated heap memory ("
                           << g_trapped_new_calls << " operator new calls)!\n";
                 return 1;
             }
         }
+        engine.di_looper().clear();
         engine.wav_recorder().stop_recording();
     }
 

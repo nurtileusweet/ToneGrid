@@ -1,9 +1,11 @@
 #include "tonegrid/layout/svg_exporter.hpp"
+#include "tonegrid/layout/qr_code.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iomanip>
+#include <map>
 #include <sstream>
 #include <vector>
 
@@ -230,6 +232,10 @@ std::string export_stripboard_svg(
     s << "  <text x=\"" << fmt2(margin_x + 27.5) << "\" y=\"" << fmt2(ruler_y + 0.8)
       << "\" font-family=\"Arial,sans-serif\" font-size=\"2.2\" fill=\"#111827\">Calibration: 25.4 mm (1.0 in / 10 holes)</text>\n";
 
+    // Compact scannable QR code in top-right header corner
+    const QrMatrix qr = encode_qr_v2("tonegrid://" + title);
+    s << qr_to_svg_group(qr, total_w - 15.5, 2.0, 12.5, "#111827");
+
     s << "</svg>\n";
     return s.str();
 }
@@ -358,21 +364,134 @@ std::string export_enclosure_drill_svg(
     s << "  <text x=\"" << fmt2(ox + 52.5) << "\" y=\"" << fmt2(cal_y + 0.9)
       << "\" font-family=\"Arial,sans-serif\" font-size=\"2.5\" fill=\"#111827\">Verify 50.0 mm with ruler before drilling</text>\n";
 
+    // Compact scannable QR code in right margin below jack callouts
+    const QrMatrix qr = encode_qr_v2("tonegrid://" + title);
+    s << qr_to_svg_group(qr, rx + 2.0, oy + 40.0, 18.0, "#111827");
+
     s << "</svg>\n";
     return s.str();
 }
 
 std::string export_schematic_svg(const PsimProject& project) {
     const std::size_t n = project.components.size();
-    const std::size_t cols = std::max<std::size_t>(1, std::min<std::size_t>(5, n));
-    const std::size_t rows = std::max<std::size_t>(1, (n + cols - 1) / cols);
+    const std::string in_net = project.meta.input_net.empty() ? "in" : project.meta.input_net;
+    const std::string out_net = project.meta.output_net.empty() ? "out" : project.meta.output_net;
 
-    const double cell_w = 190.0;
-    const double cell_h = 105.0;
-    const double pad_x = 30.0;
-    const double header_h = 56.0;
-    const double total_w = std::max(540.0, pad_x * 2.0 + static_cast<double>(cols) * cell_w);
-    const double total_h = header_h + static_cast<double>(rows) * cell_h + 36.0;
+    auto is_power_or_gnd = [](const std::string& net) {
+        return net.empty() || net == "0" || net == "gnd" || net == "GND" ||
+               net == "vcc" || net == "VCC" || net == "V+" || net == "9v" || net == "9V" ||
+               net == "vref" || net == "VREF" || net == "vb" || net == "VB" || net == "v_bias";
+    };
+
+    // 1. Signal-flow BFS from input_net to assign schematic columns (left -> right)
+    std::vector<int> comp_col(n, -1);
+    std::map<std::string, int> net_stage;
+    net_stage[in_net] = 0;
+
+    std::vector<std::string> frontier{in_net};
+    for (int stage = 0; stage < 16 && !frontier.empty(); ++stage) {
+        std::vector<std::string> next_frontier;
+        for (const auto& net : frontier) {
+            for (std::size_t i = 0; i < n; ++i) {
+                if (comp_col[i] >= 0) continue;
+                bool touches = false;
+                for (const auto& p : project.components[i].pins) {
+                    if (p.net_name == net) {
+                        touches = true;
+                        break;
+                    }
+                }
+                if (touches) {
+                    comp_col[i] = stage;
+                    for (const auto& p : project.components[i].pins) {
+                        if (!is_power_or_gnd(p.net_name) && net_stage.find(p.net_name) == net_stage.end()) {
+                            net_stage[p.net_name] = stage + 1;
+                            next_frontier.push_back(p.net_name);
+                        }
+                    }
+                }
+            }
+        }
+        frontier = std::move(next_frontier);
+    }
+
+    int max_col = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (comp_col[i] > max_col) max_col = comp_col[i];
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (comp_col[i] < 0) {
+            comp_col[i] = max_col + 1;
+        }
+    }
+
+    // Group components by column, wrapping columns that are too tall
+    std::map<int, std::vector<std::size_t>> cols_map;
+    for (std::size_t i = 0; i < n; ++i) {
+        cols_map[comp_col[i]].push_back(i);
+    }
+
+    struct PlacedSym {
+        double cx = 0.0;
+        double cy = 0.0;
+        struct PinPt {
+            double x = 0.0;
+            double y = 0.0;
+            std::string pin_name;
+            std::string net_name;
+        };
+        std::vector<PinPt> pins;
+    };
+    std::vector<PlacedSym> placed(n);
+
+    const double spacing_x = 160.0;
+    const double spacing_y = 115.0;
+    const double start_x = 120.0;
+    const double start_y = 110.0;
+    int col_idx = 0;
+    int max_rows = 1;
+    for (const auto& [_, indices] : cols_map) {
+        const int rows_in_col = static_cast<int>(indices.size());
+        if (rows_in_col > max_rows) max_rows = rows_in_col;
+        for (int r = 0; r < rows_in_col; ++r) {
+            const std::size_t ci = indices[static_cast<std::size_t>(r)];
+            placed[ci].cx = start_x + static_cast<double>(col_idx) * spacing_x;
+            placed[ci].cy = start_y + static_cast<double>(r) * spacing_y;
+
+            const auto& c = project.components[ci];
+            const std::size_t np = c.pins.size();
+            for (std::size_t p = 0; p < np; ++p) {
+                PlacedSym::PinPt pt{};
+                pt.pin_name = c.pins[p].pin_name;
+                pt.net_name = c.pins[p].net_name;
+                if (np == 2) {
+                    pt.x = placed[ci].cx + (p == 0 ? -36.0 : 36.0);
+                    pt.y = placed[ci].cy;
+                } else if (np == 3) {
+                    if (c.type == "Pot") {
+                        pt.x = placed[ci].cx + (p == 0 ? -36.0 : (p == 2 ? 36.0 : 0.0));
+                        pt.y = placed[ci].cy + (p == 1 ? -26.0 : 0.0);
+                    } else if (c.type == "OpAmp" || c.type == "IC") {
+                        pt.x = placed[ci].cx + (p < 2 ? -34.0 : 34.0);
+                        pt.y = placed[ci].cy + (p == 0 ? -12.0 : (p == 1 ? 12.0 : 0.0));
+                    } else { // BJT / JFET / Tube / Switch
+                        pt.x = placed[ci].cx + (p == 0 ? -30.0 : 20.0);
+                        pt.y = placed[ci].cy + (p == 0 ? 0.0 : (p == 1 ? -24.0 : 24.0));
+                    }
+                } else {
+                    const bool left = (p < (np + 1) / 2);
+                    const std::size_t idx_side = left ? p : (p - (np + 1) / 2);
+                    pt.x = placed[ci].cx + (left ? -36.0 : 36.0);
+                    pt.y = placed[ci].cy - 18.0 + static_cast<double>(idx_side) * 14.0;
+                }
+                placed[ci].pins.push_back(std::move(pt));
+            }
+        }
+        ++col_idx;
+    }
+
+    const double total_w = std::max(720.0, start_x + static_cast<double>(std::max(1, col_idx)) * spacing_x + 110.0);
+    const double total_h = std::max(440.0, start_y + static_cast<double>(max_rows) * spacing_y + 70.0);
 
     std::ostringstream s;
     s << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -380,63 +499,254 @@ std::string export_schematic_svg(const PsimProject& project) {
       << "px\" height=\"" << fmt2(total_h) << "px\" viewBox=\"0 0 "
       << fmt2(total_w) << " " << fmt2(total_h) << "\">\n";
 
-    // Subtle engineering graph-paper background
+    // Engineering graph-paper background
     s << "  <rect x=\"0\" y=\"0\" width=\"" << fmt2(total_w) << "\" height=\"" << fmt2(total_h)
       << "\" fill=\"#FAF8F2\"/>\n";
     for (double x = 20.0; x < total_w; x += 20.0) {
         s << "  <line x1=\"" << fmt2(x) << "\" y1=\"0\" x2=\"" << fmt2(x) << "\" y2=\"" << fmt2(total_h)
-          << "\" stroke=\"#E5E7EB\" stroke-width=\"0.6\"/>\n";
+          << "\" stroke=\"#E5E7EB\" stroke-width=\"0.55\"/>\n";
     }
     for (double y = 20.0; y < total_h; y += 20.0) {
         s << "  <line x1=\"0\" y1=\"" << fmt2(y) << "\" x2=\"" << fmt2(total_w) << "\" y2=\"" << fmt2(y)
-          << "\" stroke=\"#E5E7EB\" stroke-width=\"0.6\"/>\n";
+          << "\" stroke=\"#E5E7EB\" stroke-width=\"0.55\"/>\n";
     }
 
     // Header
     const std::string title = project.meta.name.empty() ? "ToneGrid Schematic" : project.meta.name;
     s << "  <text x=\"24\" y=\"28\" font-family=\"Arial,sans-serif\" font-size=\"18\" font-weight=\"bold\" fill=\"#111827\">"
-      << xml_escape(title) << "</text>\n";
+      << xml_escape(title) << " (IEEE Schematic)</text>\n";
     s << "  <text x=\"24\" y=\"46\" font-family=\"monospace\" font-size=\"11\" fill=\"#4B5563\">"
       << "Supply: " << fmt2(project.meta.supply_voltage) << "V | Parts: " << n
-      << " | Input: " << xml_escape(project.meta.input_net)
-      << " | Output: " << xml_escape(project.meta.output_net)
+      << " | Input: " << xml_escape(in_net)
+      << " | Output: " << xml_escape(out_net)
       << " | Author: " << xml_escape(project.meta.author) << "</text>\n";
 
+    // 2. Draw orthogonal signal wires & junctions per net
+    std::map<std::string, std::vector<std::pair<double, double>>> net_points;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (const auto& pt : placed[i].pins) {
+            if (!pt.net_name.empty()) {
+                net_points[pt.net_name].emplace_back(pt.x, pt.y);
+            }
+        }
+    }
+
+    int bus_offset_idx = 0;
+    for (const auto& [net_name, pts] : net_points) {
+        if (is_power_or_gnd(net_name)) {
+            // Draw standard Ground / VCC / VREF symbols directly at each pin
+            const bool is_gnd = (net_name == "0" || net_name == "gnd" || net_name == "GND");
+            for (const auto& [px, py] : pts) {
+                if (is_gnd) {
+                    s << "  <line x1=\"" << fmt2(px) << "\" y1=\"" << fmt2(py)
+                      << "\" x2=\"" << fmt2(px) << "\" y2=\"" << fmt2(py + 14.0)
+                      << "\" stroke=\"#2563EB\" stroke-width=\"1.4\"/>\n";
+                    s << "  <line x1=\"" << fmt2(px - 8.0) << "\" y1=\"" << fmt2(py + 14.0)
+                      << "\" x2=\"" << fmt2(px + 8.0) << "\" y2=\"" << fmt2(py + 14.0)
+                      << "\" stroke=\"#2563EB\" stroke-width=\"1.6\"/>\n";
+                    s << "  <line x1=\"" << fmt2(px - 5.0) << "\" y1=\"" << fmt2(py + 18.0)
+                      << "\" x2=\"" << fmt2(px + 5.0) << "\" y2=\"" << fmt2(py + 18.0)
+                      << "\" stroke=\"#2563EB\" stroke-width=\"1.4\"/>\n";
+                    s << "  <line x1=\"" << fmt2(px - 2.0) << "\" y1=\"" << fmt2(py + 22.0)
+                      << "\" x2=\"" << fmt2(px + 2.0) << "\" y2=\"" << fmt2(py + 22.0)
+                      << "\" stroke=\"#2563EB\" stroke-width=\"1.2\"/>\n";
+                } else {
+                    s << "  <line x1=\"" << fmt2(px) << "\" y1=\"" << fmt2(py)
+                      << "\" x2=\"" << fmt2(px) << "\" y2=\"" << fmt2(py - 14.0)
+                      << "\" stroke=\"#DC2626\" stroke-width=\"1.4\"/>\n";
+                    s << "  <circle cx=\"" << fmt2(px) << "\" cy=\"" << fmt2(py - 16.0)
+                      << "\" r=\"2.5\" fill=\"none\" stroke=\"#DC2626\" stroke-width=\"1.4\"/>\n";
+                    s << "  <text x=\"" << fmt2(px + 5.0) << "\" y=\"" << fmt2(py - 13.0)
+                      << "\" font-family=\"monospace\" font-size=\"8.5\" font-weight=\"bold\" fill=\"#DC2626\">"
+                      << xml_escape(net_name) << "</text>\n";
+                }
+            }
+            continue;
+        }
+
+        // Signal net: connect all pins on this net with Manhattan orthogonal wires
+        const char* wire_col = (net_name == in_net) ? "#16A34A" : ((net_name == out_net) ? "#EA580C" : "#1F2937");
+        if (pts.size() >= 2) {
+            // Sort left-to-right for tidy daisy-chain routing
+            auto sorted_pts = pts;
+            std::sort(sorted_pts.begin(), sorted_pts.end(), [](const auto& a, const auto& b) {
+                return (a.first != b.first) ? (a.first < b.first) : (a.second < b.second);
+            });
+            const double jog = 8.0 + static_cast<double>((bus_offset_idx++ % 5) * 5);
+            for (std::size_t k = 1; k < sorted_pts.size(); ++k) {
+                const double x1 = sorted_pts[k - 1].first;
+                const double y1 = sorted_pts[k - 1].second;
+                const double x2 = sorted_pts[k].first;
+                const double y2 = sorted_pts[k].second;
+                const double mid_x = (std::fabs(x2 - x1) > 12.0) ? ((x1 + x2) * 0.5) : (x1 + jog);
+                s << "  <polyline points=\""
+                  << fmt2(x1) << "," << fmt2(y1) << " "
+                  << fmt2(mid_x) << "," << fmt2(y1) << " "
+                  << fmt2(mid_x) << "," << fmt2(y2) << " "
+                  << fmt2(x2) << "," << fmt2(y2)
+                  << "\" fill=\"none\" stroke=\"" << wire_col << "\" stroke-width=\"1.4\"/>\n";
+            }
+            if (sorted_pts.size() >= 3) {
+                for (std::size_t k = 1; k + 1 < sorted_pts.size(); ++k) {
+                    s << "  <circle cx=\"" << fmt2(sorted_pts[k].first) << "\" cy=\"" << fmt2(sorted_pts[k].second)
+                      << "\" r=\"2.6\" fill=\"" << wire_col << "\"/>\n";
+                }
+            }
+        }
+        // Net flag for IN / OUT
+        if (net_name == in_net && !pts.empty()) {
+            const double px = pts.front().first;
+            const double py = pts.front().second;
+            s << "  <line x1=\"" << fmt2(px - 42.0) << "\" y1=\"" << fmt2(py)
+              << "\" x2=\"" << fmt2(px) << "\" y2=\"" << fmt2(py)
+              << "\" stroke=\"#16A34A\" stroke-width=\"1.8\"/>\n";
+            s << "  <rect x=\"" << fmt2(px - 74.0) << "\" y=\"" << fmt2(py - 9.0)
+              << "\" width=\"32\" height=\"18\" rx=\"4\" fill=\"#DCFCE7\" stroke=\"#16A34A\" stroke-width=\"1.2\"/>\n";
+            s << "  <text x=\"" << fmt2(px - 58.0) << "\" y=\"" << fmt2(py + 3.5)
+              << "\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"#166534\">IN</text>\n";
+        } else if (net_name == out_net && !pts.empty()) {
+            const double px = pts.back().first;
+            const double py = pts.back().second;
+            s << "  <line x1=\"" << fmt2(px) << "\" y1=\"" << fmt2(py)
+              << "\" x2=\"" << fmt2(px + 42.0) << "\" y2=\"" << fmt2(py)
+              << "\" stroke=\"#EA580C\" stroke-width=\"1.8\"/>\n";
+            s << "  <rect x=\"" << fmt2(px + 42.0) << "\" y=\"" << fmt2(py - 9.0)
+              << "\" width=\"36\" height=\"18\" rx=\"4\" fill=\"#FFEDD5\" stroke=\"#EA580C\" stroke-width=\"1.2\"/>\n";
+            s << "  <text x=\"" << fmt2(px + 60.0) << "\" y=\"" << fmt2(py + 3.5)
+              << "\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"#9A3412\">OUT</text>\n";
+        }
+    }
+
+    // 3. Draw IEEE schematic symbols for every component
     for (std::size_t i = 0; i < n; ++i) {
         const auto& c = project.components[i];
-        const std::size_t r = i / cols;
-        const std::size_t col = i % cols;
-        const double x0 = pad_x + static_cast<double>(col) * cell_w;
-        const double y0 = header_h + static_cast<double>(r) * cell_h;
-
-        s << "  <rect x=\"" << fmt2(x0) << "\" y=\"" << fmt2(y0)
-          << "\" width=\"" << fmt2(cell_w - 18.0) << "\" height=\"" << fmt2(cell_h - 14.0)
-          << "\" rx=\"6\" fill=\"#FFFFFF\" stroke=\"#374151\" stroke-width=\"1.2\"/>\n";
-        s << "  <text x=\"" << fmt2(x0 + 10.0) << "\" y=\"" << fmt2(y0 + 19.0)
-          << "\" font-family=\"Arial,sans-serif\" font-size=\"12\" font-weight=\"bold\" fill=\"#111827\">"
-          << xml_escape(c.id + " (" + c.type + ")") << "</text>\n";
+        const double cx = placed[i].cx;
+        const double cy = placed[i].cy;
         const std::string val_pretty = format_value_pretty(c.type, c.value.empty() ? c.model : c.value);
-        s << "  <text x=\"" << fmt2(x0 + 10.0) << "\" y=\"" << fmt2(y0 + 35.0)
-          << "\" font-family=\"monospace\" font-size=\"11\" fill=\"#4F46E5\">"
-          << xml_escape(val_pretty) << "</text>\n";
 
-        // Pin -> Net table inside symbol card (up to 4 lines, compact)
-        std::ostringstream pins_str;
-        for (std::size_t p = 0; p < c.pins.size(); ++p) {
-            if (p > 0) pins_str << "  ";
-            pins_str << c.pins[p].pin_name << ":" << (c.pins[p].net_name == "0" ? "GND" : c.pins[p].net_name);
+        if (c.type == "R") {
+            // IEEE Zigzag Resistor
+            s << "  <polyline points=\""
+              << fmt2(cx - 36.0) << "," << fmt2(cy) << " "
+              << fmt2(cx - 20.0) << "," << fmt2(cy) << " "
+              << fmt2(cx - 16.0) << "," << fmt2(cy - 8.0) << " "
+              << fmt2(cx - 9.0) << "," << fmt2(cy + 8.0) << " "
+              << fmt2(cx - 2.0) << "," << fmt2(cy - 8.0) << " "
+              << fmt2(cx + 5.0) << "," << fmt2(cy + 8.0) << " "
+              << fmt2(cx + 12.0) << "," << fmt2(cy - 8.0) << " "
+              << fmt2(cx + 17.0) << "," << fmt2(cy + 8.0) << " "
+              << fmt2(cx + 20.0) << "," << fmt2(cy) << " "
+              << fmt2(cx + 36.0) << "," << fmt2(cy)
+              << "\" fill=\"none\" stroke=\"#111827\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>\n";
+        } else if (c.type == "Pot") {
+            // IEEE Potentiometer (Zigzag + Wiper Arrow)
+            s << "  <polyline points=\""
+              << fmt2(cx - 36.0) << "," << fmt2(cy) << " "
+              << fmt2(cx - 20.0) << "," << fmt2(cy) << " "
+              << fmt2(cx - 15.0) << "," << fmt2(cy - 7.0) << " "
+              << fmt2(cx - 7.0) << "," << fmt2(cy + 7.0) << " "
+              << fmt2(cx + 1.0) << "," << fmt2(cy - 7.0) << " "
+              << fmt2(cx + 9.0) << "," << fmt2(cy + 7.0) << " "
+              << fmt2(cx + 17.0) << "," << fmt2(cy - 7.0) << " "
+              << fmt2(cx + 20.0) << "," << fmt2(cy) << " "
+              << fmt2(cx + 36.0) << "," << fmt2(cy)
+              << "\" fill=\"none\" stroke=\"#0F766E\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx) << "\" y1=\"" << fmt2(cy - 26.0)
+              << "\" x2=\"" << fmt2(cx) << "\" y2=\"" << fmt2(cy - 9.0)
+              << "\" stroke=\"#0F766E\" stroke-width=\"1.6\"/>\n";
+            s << "  <polygon points=\""
+              << fmt2(cx) << "," << fmt2(cy - 6.0) << " "
+              << fmt2(cx - 4.0) << "," << fmt2(cy - 13.0) << " "
+              << fmt2(cx + 4.0) << "," << fmt2(cy - 13.0)
+              << "\" fill=\"#0F766E\"/>\n";
+        } else if (c.type == "C") {
+            // IEEE Capacitor (parallel plates; curved plate + '+' if electrolytic)
+            s << "  <line x1=\"" << fmt2(cx - 36.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx - 5.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 5.0) << "\" y1=\"" << fmt2(cy - 13.0)
+              << "\" x2=\"" << fmt2(cx - 5.0) << "\" y2=\"" << fmt2(cy + 13.0)
+              << "\" stroke=\"#111827\" stroke-width=\"2.2\"/>\n";
+            if (c.footprint == "ELECTROLYTIC") {
+                s << "  <path d=\"M " << fmt2(cx + 7.0) << " " << fmt2(cy - 13.0)
+                  << " Q " << fmt2(cx + 2.0) << " " << fmt2(cy) << " "
+                  << fmt2(cx + 7.0) << " " << fmt2(cy + 13.0)
+                  << "\" fill=\"none\" stroke=\"#111827\" stroke-width=\"2.2\"/>\n";
+                s << "  <text x=\"" << fmt2(cx - 13.0) << "\" y=\"" << fmt2(cy - 8.0)
+                  << "\" font-family=\"monospace\" font-size=\"10\" font-weight=\"bold\" fill=\"#DC2626\">+</text>\n";
+            } else {
+                s << "  <line x1=\"" << fmt2(cx + 5.0) << "\" y1=\"" << fmt2(cy - 13.0)
+                  << "\" x2=\"" << fmt2(cx + 5.0) << "\" y2=\"" << fmt2(cy + 13.0)
+                  << "\" stroke=\"#111827\" stroke-width=\"2.2\"/>\n";
+            }
+            s << "  <line x1=\"" << fmt2(cx + 5.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx + 36.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+        } else if (c.type == "Diode") {
+            // IEEE Diode / LED (triangle + cathode bar)
+            s << "  <line x1=\"" << fmt2(cx - 36.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx - 9.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+            s << "  <polygon points=\""
+              << fmt2(cx - 9.0) << "," << fmt2(cy - 10.0) << " "
+              << fmt2(cx - 9.0) << "," << fmt2(cy + 10.0) << " "
+              << fmt2(cx + 9.0) << "," << fmt2(cy)
+              << "\" fill=\"#FFFFFF\" stroke=\"#111827\" stroke-width=\"1.8\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx + 9.0) << "\" y1=\"" << fmt2(cy - 10.0)
+              << "\" x2=\"" << fmt2(cx + 9.0) << "\" y2=\"" << fmt2(cy + 10.0)
+              << "\" stroke=\"#111827\" stroke-width=\"2.2\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx + 9.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx + 36.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+        } else if (c.type == "OpAmp") {
+            // IEEE Op-Amp Triangle
+            s << "  <polygon points=\""
+              << fmt2(cx - 22.0) << "," << fmt2(cy - 22.0) << " "
+              << fmt2(cx - 22.0) << "," << fmt2(cy + 22.0) << " "
+              << fmt2(cx + 22.0) << "," << fmt2(cy)
+              << "\" fill=\"#EEF2FF\" stroke=\"#4F46E5\" stroke-width=\"1.8\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 34.0) << "\" y1=\"" << fmt2(cy - 12.0)
+              << "\" x2=\"" << fmt2(cx - 22.0) << "\" y2=\"" << fmt2(cy - 12.0)
+              << "\" stroke=\"#111827\" stroke-width=\"1.5\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 34.0) << "\" y1=\"" << fmt2(cy + 12.0)
+              << "\" x2=\"" << fmt2(cx - 22.0) << "\" y2=\"" << fmt2(cy + 12.0)
+              << "\" stroke=\"#111827\" stroke-width=\"1.5\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx + 22.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx + 34.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.5\"/>\n";
+            s << "  <text x=\"" << fmt2(cx - 18.0) << "\" y=\"" << fmt2(cy - 9.0)
+              << "\" font-family=\"monospace\" font-size=\"10\" font-weight=\"bold\" fill=\"#4F46E5\">+</text>\n";
+            s << "  <text x=\"" << fmt2(cx - 18.0) << "\" y=\"" << fmt2(cy + 15.0)
+              << "\" font-family=\"monospace\" font-size=\"10\" font-weight=\"bold\" fill=\"#4F46E5\">-</text>\n";
+        } else if (c.type == "BJT" || c.type == "JFET" || c.type == "MOSFET" || c.type == "Tube") {
+            // IEEE Transistor / Triode Envelope
+            s << "  <circle cx=\"" << fmt2(cx) << "\" cy=\"" << fmt2(cy)
+              << "\" r=\"19\" fill=\"#FFFBEB\" stroke=\"#B45309\" stroke-width=\"1.6\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 30.0) << "\" y1=\"" << fmt2(cy)
+              << "\" x2=\"" << fmt2(cx - 6.0) << "\" y2=\"" << fmt2(cy)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 6.0) << "\" y1=\"" << fmt2(cy - 11.0)
+              << "\" x2=\"" << fmt2(cx - 6.0) << "\" y2=\"" << fmt2(cy + 11.0)
+              << "\" stroke=\"#111827\" stroke-width=\"2.2\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 6.0) << "\" y1=\"" << fmt2(cy - 5.0)
+              << "\" x2=\"" << fmt2(cx + 20.0) << "\" y2=\"" << fmt2(cy - 24.0)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+            s << "  <line x1=\"" << fmt2(cx - 6.0) << "\" y1=\"" << fmt2(cy + 5.0)
+              << "\" x2=\"" << fmt2(cx + 20.0) << "\" y2=\"" << fmt2(cy + 24.0)
+              << "\" stroke=\"#111827\" stroke-width=\"1.6\"/>\n";
+        } else {
+            // Generic IC / Module Box
+            s << "  <rect x=\"" << fmt2(cx - 26.0) << "\" y=\"" << fmt2(cy - 20.0)
+              << "\" width=\"52\" height=\"40\" rx=\"4\" fill=\"#FFFFFF\" stroke=\"#374151\" stroke-width=\"1.6\"/>\n";
         }
-        const std::string ptxt = pins_str.str();
-        const std::string line1 = ptxt.substr(0, 26);
-        const std::string line2 = (ptxt.size() > 26) ? ptxt.substr(26, 26) : "";
-        s << "  <text x=\"" << fmt2(x0 + 10.0) << "\" y=\"" << fmt2(y0 + 56.0)
-          << "\" font-family=\"monospace\" font-size=\"9.5\" fill=\"#374151\">"
-          << xml_escape(line1) << "</text>\n";
-        if (!line2.empty()) {
-            s << "  <text x=\"" << fmt2(x0 + 10.0) << "\" y=\"" << fmt2(y0 + 70.0)
-              << "\" font-family=\"monospace\" font-size=\"9.5\" fill=\"#374151\">"
-              << xml_escape(line2) << "</text>\n";
-        }
+
+        // Designator & Value Labels
+        s << "  <text x=\"" << fmt2(cx) << "\" y=\"" << fmt2(cy - 26.0)
+          << "\" text-anchor=\"middle\" font-family=\"Arial,sans-serif\" font-size=\"10.5\" font-weight=\"bold\" fill=\"#111827\">"
+          << xml_escape(c.id) << "</text>\n";
+        s << "  <text x=\"" << fmt2(cx) << "\" y=\"" << fmt2(cy + 30.0)
+          << "\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"9.5\" fill=\"#4F46E5\">"
+          << xml_escape(val_pretty) << "</text>\n";
     }
 
     s << "</svg>\n";

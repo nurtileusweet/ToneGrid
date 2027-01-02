@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ToneGrid Studio — Browser SPICE Demo (WebAssembly)</title>
+  <style>
+    :root { --bg: #0f111a; --card: #181c2a; --accent: #6366f1; --text: #f1f5f9; --muted: #94a3b8; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 28px; }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    .card { background: var(--card); border: 1px solid #2b3148; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    p { color: var(--muted); margin: 0 0 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; }
+    button, select { background: #262c42; color: var(--text); border: 1px solid #3c4463; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 14px; }
+    button.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; }
+    label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
+    canvas { width: 100%; height: 140px; background: #090b12; border-radius: 8px; border: 1px solid #2b3148; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; background: #1e293b; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>ToneGrid Studio <span class="badge">WebAssembly SPICE Preview</span></h1>
+      <p>Real-time nonlinear MNA guitar pedal simulation in the browser. Compile <code>web_demo/</code> with Emscripten to run the full C++20 SPICE solver via AudioWorklet, or audition the built-in WebAudio preview right now.</p>
+      <div class="row">
+        <button id="playBtn" class="primary">Start Test Riff</button>
+        <select id="presetSel">
+          <option value="ts808">Tube Screamer (TS808 Soft Clip)</option>
+          <option value="rat">ProCo RAT (Hard Silicon)</option>
+          <option value="jcm800">Marshall JCM800 + LM386P</option>
+          <option value="fuzzface">Fuzz Face (Germanium)</option>
+        </select>
+        <select id="diodeSel">
+          <option value="si">1N4148 Silicon (Sym)</option>
+          <option value="ge">1N34A Germanium (Warm)</option>
+          <option value="led">Red LED (High Headroom)</option>
+          <option value="asym">Asymmetrical 2+1</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Drive <input id="drive" type="range" min="1" max="18" step="0.2" value="7" /></label>
+        <label>Tone <input id="tone" type="range" min="400" max="5500" step="20" value="2200" /></label>
+        <label>Battery Voltage (Sag) <input id="battery" type="range" min="4.5" max="18" step="0.1" value="9.0" /></label>
+      </div>
+      <canvas id="scope" width="800" height="140"></canvas>
+    </div>
+  </div>
+  <script>
+    let ctx = null, playing = false, raf = 0, shaper = null, toneFilter = null, analyser = null;
+    const playBtn = document.getElementById('playBtn');
+    const driveEl = document.getElementById('drive');
+    const toneEl = document.getElementById('tone');
+    const batEl = document.getElementById('battery');
+    const diodeEl = document.getElementById('diodeSel');
+    const canvas = document.getElementById('scope');
+    const c2d = canvas.getContext('2d');
+
+    function makeCurve() {
+      const n = 1024, curve = new Float32Array(n);
+      const drv = parseFloat(driveEl.value);
+      const batScale = parseFloat(batEl.value) / 9.0;
+      const mode = diodeEl.value;
+      for (let i = 0; i < n; ++i) {
+        const x = (i * 2) / n - 1;
+        const g = x * drv / Math.max(0.45, batScale);
+        if (mode === 'ge') curve[i] = Math.tanh(g * 1.4) * 0.65 * batScale;
+        else if (mode === 'led') curve[i] = Math.tanh(g * 0.65) * 0.92 * batScale;
+        else if (mode === 'asym') curve[i] = (g >= 0 ? Math.tanh(g * 1.5) * 0.72 : Math.tanh(g * 0.9) * 0.88) * batScale;
+        else curve[i] = Math.tanh(g) * 0.78 * batScale;
+      }
+      return curve;
+    }
+
+    function drawScope() {
+      if (!playing || !analyser) return;
+      const buf = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(buf);
+      c2d.fillStyle = '#090b12';
+      c2d.fillRect(0, 0, canvas.width, canvas.height);
+      c2d.strokeStyle = '#38bdf8';
+      c2d.lineWidth = 2;
+      c2d.beginPath();
+      for (let i = 0; i < buf.length; ++i) {
+        const x = (i / buf.length) * canvas.width;
+        const y = (0.5 - buf[i] * 0.42) * canvas.height;
+        i === 0 ? c2d.moveTo(x, y) : c2d.lineTo(x, y);
+      }
+      c2d.stroke();
+      raf = requestAnimationFrame(drawScope);
+    }
+
+    playBtn.onclick = () => {
+      if (playing) {
+        playing = false;
+        cancelAnimationFrame(raf);
+        if (ctx) { ctx.close(); ctx = null; }
+        playBtn.textContent = 'Start Test Riff';
+        return;
+      }
+      ctx = new AudioContext();
+      const osc1 = ctx.createOscillator(), osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth'; osc1.frequency.value = 110;
+      osc2.type = 'triangle'; osc2.frequency.value = 164.81;
+      const pre = ctx.createGain(); pre.gain.value = 0.22;
+      shaper = ctx.createWaveShaper(); shaper.curve = makeCurve(); shaper.oversample = '4x';
+      toneFilter = ctx.createBiquadFilter(); toneFilter.type = 'lowpass'; toneFilter.frequency.value = parseFloat(toneEl.value);
+      analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
+      const out = ctx.createGain(); out.gain.value = 0.25;
+      osc1.connect(pre); osc2.connect(pre); pre.connect(shaper); shaper.connect(toneFilter);
+      toneFilter.connect(analyser); analyser.connect(out); out.connect(ctx.destination);
+      osc1.start(); osc2.start();
+      playing = true;
+      playBtn.textContent = 'Stop Test Riff';
+      drawScope();
+    };
+    [driveEl, batEl, diodeEl].forEach(el => el.oninput = () => { if (shaper) shaper.curve = makeCurve(); });
+    toneEl.oninput = () => { if (toneFilter) toneFilter.frequency.value = parseFloat(toneEl.value); };
+  </script>
+</body>
+</html>

@@ -36,6 +36,16 @@
   - **Breadboard:** authentic physical DIP-8 IC footprints straddling the center trench (pins `1–4` / `8–5`) and `1–2–3` straight-row footprints for potentiometers, BJTs, JFETs, and tubes.
   - **Stripboard (1590B / 1590BB):** real 4×4 DIP-8 IC sockets with track cuts right underneath, single-chip dual op-amp pinouts (`TL072` pins `1–8`), and 2D vertical column-stacking auto-router with live millimeter dimensions (`Fits 1590B` / `Fits 1590BB`).
   - Collision-avoided component labels (`IDs` / `Vals` toggle + auto-expand on zoom), high-contrast terminal pills, EIA 4-band resistor colors, DIP-8 pin tooltips, DRC validator, and grouped BOM CSV export.
+- **v2.0.0 Analog Lab, DIY Build Suite & WebAssembly Preview**
+  - **Virtual Probe (`Lab` Tab):** real-time lock-free DC bias voltmeter, Vpp & clipping indicator, live 256-sample node oscilloscope, and voltage heatmap toggle.
+  - **Continuity Probe & 7-Step DIY Build Guide:** click any stripboard/breadboard hole to trace its entire electrical net with a synthesized multimeter continuity beep, plus 7 structured soldering stages (`Track Cuts → Jumpers → IC Sockets → Resistors → Capacitors → Diodes/Transistors → Pots & Off-Board`).
+  - **Live Mod Lab + Mod A/B Snapshots:** step R/C values along real E12/E24 series or swap clipping diodes (`1N4148`, `1N914`, `1N34A Ge`, `BAT41`, `Red/Green LED`) live, with 1-click Mod A/B switching and automatic **Solder Diff** list.
+  - **Live Circuit Analyzer:** background SPICE sweep for **Bode Plot (Magnitude + Phase)**, **Transfer Curve (`V_in → V_out`)**, and **Harmonic Spectrum (H1–H5, THD%, Even/Odd ratio)**.
+  - **AI Tone Matcher:** background discrete coordinate-descent optimizer over real E12/E24 parts & diodes to match a target reference tone.
+  - **Dying Battery (Voltage Sag) & Monte Carlo Tolerances:** real-time `4.0V–18.0V` supply & `0–250 Ω` internal battery sag + seeded `±1/5/10/20%` component tolerance simulation.
+  - **Pre-Chain Dry DI Mini-Looper:** 16-second lock-free dry guitar looper before the SPICE chain for hands-free knob & mod tweaking.
+  - **1:1 Print Suite + Embedded QR Codes + Smart BOM + Enclosure Designer:** IEEE vector schematic SVG, Stripboard Top & Mirrored Copper Cut-Guide SVGs, `1590B / 1590BB / 125B` Enclosure Designer with mechanical clearance check & 1:1 Decal SVG, scannable Version-2 QR codes, and Smart BOM with E12 substitutions & Tayda / Mouser / DigiKey / Chip & Dip CSV export.
+  - **Windows Installer (`packaging/ToneGrid.iss`) & WebAssembly Preview (`web_demo/`):** Inno Setup 6 installer with `.psim` file association + Emscripten / WebAudio browser demo.
 - **Preset Studio & Sharing**
   - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`assets/circuits/user/`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
 - **4-Slot Serial SPICE Pedalboard Chain + Studio Noise Gate**

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,24 @@ struct SpiceCircuitInfo {
     std::size_t node_count = 0;
     std::size_t component_count = 0;
     std::vector<SpicePotInfo> pots;
+};
+
+struct ProbeNodeReading {
+    float dc_bias_v = 0.0f;
+    float vpp = 0.0f;
+    float v_min = 0.0f;
+    float v_max = 0.0f;
+    bool clipping = false;
+};
+
+struct ProbeSnapshot {
+    static constexpr std::size_t kMaxNodes = 64;
+    static constexpr std::size_t kWaveSize = 256;
+
+    std::size_t node_count = 0;
+    NodeId active_probe_node = kGroundNodeId;
+    std::array<ProbeNodeReading, kMaxNodes> nodes{};
+    std::array<float, kWaveSize> waveform{};
 };
 
 // Lock-free, real-time safe SPICE pedal processor for the audio thread.
@@ -60,6 +79,12 @@ public:
     SpiceProcessor& operator=(const SpiceProcessor&) = delete;
 
     // Background-thread safe builders (touch zero shared state).
+    [[nodiscard]] static bool prepare_from_netlist(
+        CircuitNetlist netlist,
+        double sample_rate,
+        PreparedCircuit& out_circuit,
+        std::string& out_error);
+
     [[nodiscard]] static bool prepare_from_json(
         std::string_view json_text,
         double sample_rate,
@@ -86,6 +111,24 @@ public:
     // Lock-free real-time potentiometer control (safe from UI thread while audio is running).
     void set_pot_position(std::size_t pot_index, float position_0_to_1) noexcept;
     [[nodiscard]] float pot_position(std::size_t pot_index) const noexcept;
+
+    // Lock-free Dying Battery / Voltage Sag control (safe from UI thread while audio is running).
+    void set_battery_sag(float volts_on_9v_scale, float sag_ohms) noexcept;
+    [[nodiscard]] float battery_voltage() const noexcept {
+        return battery_voltage_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] float battery_sag_ohms() const noexcept {
+        return battery_sag_ohms_.load(std::memory_order_relaxed);
+    }
+
+    // Lock-free Virtual Probe control (DC bias voltmeter + node oscilloscope + voltage heatmap).
+    void set_probe_node(NodeId node_id) noexcept {
+        probe_node_.store(node_id, std::memory_order_relaxed);
+    }
+    [[nodiscard]] NodeId probe_node() const noexcept {
+        return probe_node_.load(std::memory_order_relaxed);
+    }
+    void get_probe_snapshot(ProbeSnapshot& out) const noexcept;
 
     // UI thread memory reclamation for swapped-out circuits.
     void reclaim_retired() noexcept;
@@ -129,12 +172,17 @@ private:
     // Shared lock-free atomics between UI and audio thread.
     std::atomic<CircuitSlot*> active_slot_{nullptr};
     std::atomic<std::uint64_t> completed_epoch_{0};
+    std::atomic<float> battery_voltage_{9.0f};
+    std::atomic<float> battery_sag_ohms_{0.0f};
+    std::atomic<NodeId> probe_node_{kGroundNodeId};
 
     // Audio-thread-only anti-click crossfade state.
     CircuitSlot* last_audio_slot_ = nullptr;
     float swap_fade_progress_ = 1.0f;
     float swap_from_sample_ = 0.0f;
     float last_output_sample_ = 0.0f;
+    float last_applied_battery_v_ = 9.0f;
+    float last_applied_sag_ohms_ = 0.0f;
 };
 
 } // namespace tonegrid::dsp::spice

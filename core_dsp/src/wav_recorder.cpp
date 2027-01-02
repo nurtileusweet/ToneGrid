@@ -48,8 +48,9 @@ void WavRecorder::start_recording(double sample_rate) {
     sample_rate_ = (sample_rate > 0.0) ? sample_rate : 48000.0;
     storage_.clear();
     storage_.reserve(static_cast<std::size_t>(sample_rate_ * 30.0)); // Pre-reserve 30s on UI thread
-    write_pos_.store(0, std::memory_order_relaxed);
-    read_pos_.store(0, std::memory_order_relaxed);
+    // Align read_pos_ to current write_pos_ without resetting write_pos_ to avoid SPSC race
+    const std::uint32_t current_wp = write_pos_.load(std::memory_order_acquire);
+    read_pos_.store(current_wp, std::memory_order_release);
     dropped_samples_.store(0, std::memory_order_relaxed);
     recording_.store(true, std::memory_order_release);
 }
@@ -61,8 +62,8 @@ void WavRecorder::stop_recording() {
 
 void WavRecorder::clear() {
     recording_.store(false, std::memory_order_release);
-    write_pos_.store(0, std::memory_order_relaxed);
-    read_pos_.store(0, std::memory_order_relaxed);
+    const std::uint32_t current_wp = write_pos_.load(std::memory_order_acquire);
+    read_pos_.store(current_wp, std::memory_order_release);
     dropped_samples_.store(0, std::memory_order_relaxed);
     storage_.clear();
 }
@@ -102,9 +103,10 @@ void WavRecorder::drain_to_storage() {
         return;
     }
 
-    // Cap max continuous recording in RAM at ~10 minutes (48kHz = ~28.8M floats = ~115 MB)
-    constexpr std::size_t kMaxStorageFrames = 48000ULL * 600ULL;
-    const std::size_t room = (storage_.size() < kMaxStorageFrames) ? (kMaxStorageFrames - storage_.size()) : 0;
+    // Cap max continuous recording in RAM at 10 minutes at the active sample rate
+    const double sr = (sample_rate_ > 0.0) ? sample_rate_ : 48000.0;
+    const std::size_t max_storage_frames = static_cast<std::size_t>(sr * 600.0);
+    const std::size_t room = (storage_.size() < max_storage_frames) ? (max_storage_frames - storage_.size()) : 0;
     const std::uint32_t to_read = static_cast<std::uint32_t>(std::min<std::size_t>(avail, room));
 
     const std::size_t old_sz = storage_.size();

@@ -136,6 +136,7 @@ struct OpAmpBranch {
     NodeId out = kGroundNodeId;
     double open_loop_gain = 1.0e5;
     double rail_voltage = 3.5;
+    double base_rail_voltage = 3.5;
     double output_conductance = kOpAmpOutputConductance;
     double input_conductance = kOpAmpInputLeak;
     double vd_prev = 0.0;
@@ -429,7 +430,11 @@ std::optional<NodeId> find_supply_rail_node(const CircuitNetlist& netlist) noexc
 struct CircuitSolver::Impl {
     bool ready = false;
     double sample_rate = 48000.0;
+    double nominal_supply_voltage = 9.0;
     double supply_voltage = 9.0;
+    double battery_scale = 1.0;        // 1.0 = nominal (9.0V on 9V scale)
+    double sag_resistance_ohms = 0.0;  // 0..250 Ohms internal battery impedance
+    double sag_envelope = 0.0;         // Smoothed output-load proxy for dynamic sag
     std::size_t non_ground_nodes = 0;
     std::size_t voltage_source_count = 1; // 1 for Vin, +1 if Vcc rail exists
     std::size_t system_size = 0;
@@ -1472,6 +1477,7 @@ bool CircuitSolver::build(
                     .out = *out,
                     .open_loop_gain = comp.opamp.open_loop_gain,
                     .rail_voltage = comp.opamp.rail_voltage,
+                    .base_rail_voltage = comp.opamp.rail_voltage,
                     .output_conductance = g_out,
                     .input_conductance = g_in,
                     .vd_prev = 0.0,
@@ -1556,7 +1562,11 @@ bool CircuitSolver::build(
     }
 
     impl_->sample_rate = sample_rate;
+    impl_->nominal_supply_voltage = netlist.supply_voltage;
     impl_->supply_voltage = netlist.supply_voltage;
+    impl_->battery_scale = 1.0;
+    impl_->sag_resistance_ohms = 0.0;
+    impl_->sag_envelope = 0.0;
     impl_->non_ground_nodes = n;
     impl_->input_node = netlist.input_node;
     impl_->output_node = netlist.output_node;
@@ -1682,6 +1692,19 @@ double CircuitSolver::process_sample(double input_voltage) noexcept {
         }
     }
 
+    // Dying Battery / Voltage Sag dynamic supply modulation (zero allocations).
+    if (impl_->battery_scale != 1.0 || impl_->sag_resistance_ohms > 0.0) {
+        const double target_v = std::max(1.5, impl_->nominal_supply_voltage * impl_->battery_scale);
+        const double sag_drop = impl_->sag_resistance_ohms * 0.006 * impl_->sag_envelope *
+                                std::max(1.0, impl_->nominal_supply_voltage / 9.0);
+        const double eff_v = std::max(1.5, target_v - sag_drop);
+        impl_->supply_voltage = eff_v;
+        const double rail_scale = std::clamp(eff_v / std::max(1.0, impl_->nominal_supply_voltage), 0.15, 2.2);
+        for (auto& oa : impl_->opamps) {
+            oa.rail_voltage = std::max(0.4, oa.base_rail_voltage * rail_scale);
+        }
+    }
+
     impl_->base_rhs(static_cast<Eigen::Index>(impl_->non_ground_nodes)) = input_voltage;
     if (impl_->vcc_node.has_value()) {
         impl_->base_rhs(static_cast<Eigen::Index>(impl_->non_ground_nodes + 1)) =
@@ -1721,10 +1744,32 @@ double CircuitSolver::process_sample(double input_voltage) noexcept {
     }
 
     const double v_out = impl_->voltage_at(impl_->solution, impl_->output_node);
+    if (impl_->sag_resistance_ohms > 0.0 && std::isfinite(v_out)) {
+        const double env_in = std::min(12.0, std::fabs(v_out));
+        const double coeff = (env_in > impl_->sag_envelope) ? 0.008 : 0.0005;
+        impl_->sag_envelope += coeff * (env_in - impl_->sag_envelope);
+    }
     if (!std::isfinite(v_out) || std::fabs(v_out) < 1.0e-20) {
         return 0.0;
     }
     return v_out;
+}
+
+void CircuitSolver::set_battery_voltage(double volts_on_9v_scale, double sag_resistance_ohms) noexcept {
+    if (!impl_->ready) {
+        return;
+    }
+    const double clamped_v = std::clamp(std::isfinite(volts_on_9v_scale) ? volts_on_9v_scale : 9.0, 3.0, 18.0);
+    impl_->battery_scale = clamped_v / 9.0;
+    impl_->sag_resistance_ohms = std::clamp(std::isfinite(sag_resistance_ohms) ? sag_resistance_ohms : 0.0, 0.0, 250.0);
+    if (impl_->sag_resistance_ohms <= 0.0) {
+        impl_->sag_envelope = 0.0;
+        impl_->supply_voltage = std::max(1.5, impl_->nominal_supply_voltage * impl_->battery_scale);
+        const double rail_scale = std::clamp(impl_->battery_scale, 0.15, 2.2);
+        for (auto& oa : impl_->opamps) {
+            oa.rail_voltage = std::max(0.4, oa.base_rail_voltage * rail_scale);
+        }
+    }
 }
 
 double CircuitSolver::node_voltage(NodeId node_id) const noexcept {
@@ -1732,6 +1777,10 @@ double CircuitSolver::node_voltage(NodeId node_id) const noexcept {
         return 0.0;
     }
     return impl_->voltage_at(impl_->solution, node_id);
+}
+
+std::size_t CircuitSolver::node_count() const noexcept {
+    return impl_->ready ? (impl_->non_ground_nodes + 1) : 0;
 }
 
 bool CircuitSolver::is_ready() const noexcept {

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "tonegrid/dsp/di_looper.hpp"
 #include "tonegrid/dsp/di_player.hpp"
 #include "tonegrid/dsp/ir_convolver.hpp"
 #include "tonegrid/dsp/meter.hpp"
@@ -119,6 +120,12 @@ public:
     [[nodiscard]] WavRecorder& wav_recorder() noexcept;
     [[nodiscard]] const WavRecorder& wav_recorder() const noexcept;
 
+    [[nodiscard]] DiLooper& di_looper() noexcept;
+    [[nodiscard]] const DiLooper& di_looper() const noexcept;
+
+    // Triggers a short synthesized multimeter continuity beep (~2.4 kHz, 75 ms, lock-free).
+    void trigger_continuity_beep() noexcept;
+
     // Real-time audio callback entry point: strictly lock-free and allocation-free.
     void process_duplex(
         const float* input,
@@ -160,6 +167,9 @@ private:
     SpectrumAnalyzer spectrum_analyzer_{};
     ChromaticTuner tuner_{};
     WavRecorder wav_recorder_{};
+    DiLooper di_looper_{};
+    std::atomic<std::uint32_t> continuity_beep_samples_{0};
+    double continuity_beep_phase_ = 0.0;
     LevelMeter input_meter_{};
     LevelMeter output_meter_{};
 

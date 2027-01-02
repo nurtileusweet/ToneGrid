@@ -20,12 +20,15 @@ void format_midi_note_name(int midi_note, std::array<char, 8>& out_name) noexcep
 
 } // namespace
 
-ChromaticTuner::ChromaticTuner() {
+ChromaticTuner::ChromaticTuner()
+    : ring_(kBufferSize, 0.0f),
+      window_buf_(kBufferSize, 0.0f),
+      yin_buf_(kHalfSize, 0.0f) {
     reset();
 }
 
 void ChromaticTuner::reset() noexcept {
-    ring_.fill(0.0f);
+    std::fill(ring_.begin(), ring_.end(), 0.0f);
     write_index_.store(0, std::memory_order_relaxed);
     smoothed_freq_hz_ = 0.0f;
     has_lock_ = false;
@@ -48,25 +51,38 @@ TunerReading ChromaticTuner::analyze(double sample_rate) noexcept {
     TunerReading out{};
     const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
 
+    // Dynamic analysis window scaled to sample rate:
+    // - <= 48 kHz: 2048 samples (~42 ms)
+    // - <= 96 kHz: 4096 samples (~42 ms, handles 41.2 Hz E1 bass easily)
+    // - > 96 kHz (e.g. 192 kHz): 8192 samples (~42 ms, handles 48 Hz+ / E2 82.4 Hz)
+    std::size_t win_size = 2048;
+    if (sr > 110000.0) {
+        win_size = 8192;
+    } else if (sr > 55000.0) {
+        win_size = 4096;
+    }
+    const std::size_t half_size = win_size / 2;
+
     const std::uint32_t wp = write_index_.load(std::memory_order_acquire);
     constexpr std::size_t kMask = kBufferSize - 1;
-    const std::size_t start = static_cast<std::size_t>(wp) & kMask;
+    // Read the most recent win_size samples ending at wp
+    const std::size_t start = static_cast<std::size_t>(wp - static_cast<std::uint32_t>(win_size)) & kMask;
 
     double sum_sq = 0.0;
     double mean = 0.0;
-    for (std::size_t i = 0; i < kBufferSize; ++i) {
+    for (std::size_t i = 0; i < win_size; ++i) {
         const float raw = ring_[(start + i) & kMask];
         const float s = std::isfinite(raw) ? raw : 0.0f;
         window_buf_[i] = s;
         mean += static_cast<double>(s);
     }
-    const float dc = static_cast<float>(mean / static_cast<double>(kBufferSize));
-    for (std::size_t i = 0; i < kBufferSize; ++i) {
+    const float dc = static_cast<float>(mean / static_cast<double>(win_size));
+    for (std::size_t i = 0; i < win_size; ++i) {
         window_buf_[i] -= dc;
         sum_sq += static_cast<double>(window_buf_[i]) * static_cast<double>(window_buf_[i]);
     }
 
-    const double rms = std::sqrt(sum_sq / static_cast<double>(kBufferSize));
+    const double rms = std::sqrt(sum_sq / static_cast<double>(win_size));
     // Require signal above -54 dBFS (~0.002 RMS) for stable tuning lock
     if (rms < 0.002) {
         has_lock_ = false;
@@ -74,9 +90,9 @@ TunerReading ChromaticTuner::analyze(double sample_rate) noexcept {
         return out;
     }
 
-    // Guitar & Bass range: 55 Hz (A1) .. 1250 Hz (D#6)
+    // Guitar & 4/5-string Bass range: 38 Hz (D#1) .. 1250 Hz (D#6)
     const std::size_t min_tau = std::max<std::size_t>(8, static_cast<std::size_t>(sr / 1250.0));
-    const std::size_t max_tau = std::min<std::size_t>(kHalfSize - 2, static_cast<std::size_t>(sr / 55.0));
+    const std::size_t max_tau = std::min<std::size_t>(half_size - 2, static_cast<std::size_t>(sr / 38.0));
     if (min_tau >= max_tau) {
         return out;
     }
@@ -86,7 +102,7 @@ TunerReading ChromaticTuner::analyze(double sample_rate) noexcept {
     double running_sum = 0.0;
     for (std::size_t tau = 1; tau <= max_tau + 1; ++tau) {
         double diff_sum = 0.0;
-        for (std::size_t j = 0; j < kHalfSize; ++j) {
+        for (std::size_t j = 0; j < half_size; ++j) {
             const double d = static_cast<double>(window_buf_[j]) - static_cast<double>(window_buf_[j + tau]);
             diff_sum += d * d;
         }
@@ -141,7 +157,7 @@ TunerReading ChromaticTuner::analyze(double sample_rate) noexcept {
     }
 
     const float raw_freq = static_cast<float>(sr / refined_tau);
-    if (!(raw_freq >= 50.0f && raw_freq <= 1350.0f) || !std::isfinite(raw_freq)) {
+    if (!(raw_freq >= 36.0f && raw_freq <= 1350.0f) || !std::isfinite(raw_freq)) {
         return out;
     }
 
