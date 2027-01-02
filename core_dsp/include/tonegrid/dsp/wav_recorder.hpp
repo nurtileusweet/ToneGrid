@@ -22,7 +22,7 @@ public:
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
                   "WavRecorder requires lock-free atomic<uint32_t>");
 
-    WavRecorder() = default;
+    WavRecorder();
 
     // UI thread controls
     void start_recording(double sample_rate);
@@ -57,7 +57,7 @@ public:
     void push_samples_rt(const float* mono_samples, std::uint32_t frame_count) noexcept;
 
 private:
-    std::array<float, kRingSize> ring_{};
+    std::vector<float> ring_; // Pre-allocated once to kRingSize in constructor (keeps Engine small on stack)
     std::atomic<std::uint32_t> write_pos_{0};
     std::atomic<std::uint32_t> read_pos_{0};
     std::atomic<bool> recording_{false};

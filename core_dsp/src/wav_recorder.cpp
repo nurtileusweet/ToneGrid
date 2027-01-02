@@ -40,6 +40,9 @@ void write_s24_le(std::ofstream& ofs, float sample) {
 
 } // namespace
 
+WavRecorder::WavRecorder()
+    : ring_(kRingSize, 0.0f) {}
+
 void WavRecorder::start_recording(double sample_rate) {
     recording_.store(false, std::memory_order_release);
     sample_rate_ = (sample_rate > 0.0) ? sample_rate : 48000.0;
