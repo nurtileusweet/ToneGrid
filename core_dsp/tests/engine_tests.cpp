@@ -621,12 +621,12 @@ int main() {
             t_eng.set_signal_source(SignalSource::LiveGuitar);
             t_eng.set_bypass_monitoring(true);
 
-            std::vector<float> sine(2048);
-            std::vector<float> dummy_out(2048);
+            std::vector<float> sine(4096);
+            std::vector<float> dummy_out(4096);
             for (std::size_t i = 0; i < sine.size(); ++i) {
                 sine[i] = 0.25f * std::sin(2.0f * 3.14159265f * static_cast<float>(tc.hz) * static_cast<float>(i) / 48000.0f);
             }
-            t_eng.process_duplex(sine.data(), 1, dummy_out.data(), 1, 2048);
+            t_eng.process_duplex(sine.data(), 1, dummy_out.data(), 1, 4096);
             const auto rd = t_eng.tuner().analyze(48000.0);
             if (!rd.valid || std::string(rd.note_name.data()) != tc.name || std::fabs(rd.cents) > 3.5f) {
                 std::cerr << "FAIL: Tuner mismatch for " << tc.name << " (" << tc.hz
@@ -724,7 +724,7 @@ int main() {
             t_eng->set_bypass_monitoring(true);
             std::vector<float> in_blk(512, 0.0f);
             std::vector<float> out_blk(512, 0.0f);
-            for (int b = 0; b < 12; ++b) {
+            for (int b = 0; b < 18; ++b) {
                 for (int i = 0; i < 512; ++i) {
                     in_blk[static_cast<std::size_t>(i)] =
                         0.4f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * tc.hz *

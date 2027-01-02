@@ -52,15 +52,9 @@ TunerReading ChromaticTuner::analyze(double sample_rate) noexcept {
     const double sr = (sample_rate > 0.0) ? sample_rate : 48000.0;
 
     // Dynamic analysis window scaled to sample rate:
-    // - <= 48 kHz: 2048 samples (~42 ms)
-    // - <= 96 kHz: 4096 samples (~42 ms, handles 41.2 Hz E1 bass easily)
-    // - > 96 kHz (e.g. 192 kHz): 8192 samples (~42 ms, handles 48 Hz+ / E2 82.4 Hz)
-    std::size_t win_size = 2048;
-    if (sr > 110000.0) {
-        win_size = 8192;
-    } else if (sr > 55000.0) {
-        win_size = 4096;
-    }
+    // - <= 55 kHz (44.1 / 48 kHz): 4096 samples (half=2048 -> down to 23 Hz, catches 5-string bass B0!)
+    // - > 55 kHz (88.2 / 96 / 192 kHz): 8192 samples (half=4096 -> down to 23.4 Hz at 96 kHz, 46.9 Hz at 192 kHz)
+    const std::size_t win_size = (sr > 55000.0) ? 8192 : 4096;
     const std::size_t half_size = win_size / 2;
 
     const std::uint32_t wp = write_index_.load(std::memory_order_acquire);
