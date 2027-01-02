@@ -338,10 +338,10 @@ CanvasEditResult draw_interactive_board_canvas(
                         }
                     }
                 }
-                result.continuity_beep_triggered = true;
-                result.status_message = "BEEP! Net [" +
-                                        (viewport.continuity_net_name == "0" ? std::string("GND") : viewport.continuity_net_name) +
-                                        "] (" + std::to_string(pin_hits) + " pins): " + pins_summary;
+                edit.continuity_beep_triggered = true;
+                edit.status_message = "BEEP! Net [" +
+                                      (viewport.continuity_net_name == "0" ? std::string("GND") : viewport.continuity_net_name) +
+                                      "] (" + std::to_string(pin_hits) + " pins): " + pins_summary;
             }
         }
 
