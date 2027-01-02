@@ -121,9 +121,9 @@ void draw_build_guide_bar(
     V2LabState& state,
     CanvasViewport& viewport,
     const layout::Board& board,
-    const StudioFonts& fonts) {
+    const ThemeFonts& fonts) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.11f, 0.13f, 0.19f, 1.0f));
-    if (ImGui::BeginChild("##BuildGuideBar", ImVec2(-1.0f, 36.0f), ImGuiChildFlags_Border, ImGuiWindowFlags_NoScrollbar)) {
+    if (ImGui::BeginChild("##BuildGuideBar", ImVec2(-1.0f, 36.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
         ImGui::Checkbox("DIY Build Guide", &viewport.build_guide_enabled);
         if (viewport.build_guide_enabled) {
             ImGui::SameLine(0.0f, 10.0f);
@@ -165,7 +165,7 @@ void draw_build_guide_bar(
 void draw_di_looper_strip(
     dsp::Engine& engine,
     double active_sample_rate,
-    const StudioFonts& fonts) {
+    const ThemeFonts& fonts) {
     auto& looper = engine.di_looper();
     const auto st = looper.state();
     const double secs = looper.loop_seconds(active_sample_rate);
@@ -227,7 +227,7 @@ void draw_v2_lab_workspace(
     const layout::LayoutNetlist& active_layout_netlist,
     const layout::Board& active_board,
     double active_sample_rate,
-    const StudioFonts& fonts,
+    const ThemeFonts& fonts,
     const V2LabCallbacks& cb) {
     auto& slot0 = engine.spice_slot(0);
     const auto& netlist = slot0.netlist();
@@ -256,7 +256,7 @@ void draw_v2_lab_workspace(
     const float left_w = std::max(430.0f, avail.x * 0.48f);
 
     // ================= LEFT COLUMN: PROBE, MOD LAB, BATTERY/TOLERANCES, TONE MATCHER =================
-    ImGui::BeginChild("##V2LabLeft", ImVec2(left_w, avail.y), ImGuiChildFlags_Border);
+    ImGui::BeginChild("##V2LabLeft", ImVec2(left_w, avail.y), ImGuiChildFlags_Borders);
 
     // --- 1. Virtual Probe (DC Bias Voltmeter + Node Oscilloscope) ---
     ImGui::PushFont(fonts.semibold);
@@ -601,7 +601,7 @@ void draw_v2_lab_workspace(
 
     // ================= RIGHT COLUMN: BODE / TRANSFER / HARMONICS + ENCLOSURE + SMART BOM =================
     ImGui::SameLine(0.0f, 8.0f);
-    ImGui::BeginChild("##V2LabRight", ImVec2(-1.0f, avail.y), ImGuiChildFlags_Border);
+    ImGui::BeginChild("##V2LabRight", ImVec2(-1.0f, avail.y), ImGuiChildFlags_Borders);
 
     // --- 5. Live Bode Plot + Transfer Curve + Harmonics H1..H5 ---
     ImGui::PushFont(fonts.semibold);

@@ -87,7 +87,7 @@ void draw_v2_lab_workspace(
     const layout::LayoutNetlist& active_layout_netlist,
     const layout::Board& active_board,
     double active_sample_rate,
-    const StudioFonts& fonts,
+    const ThemeFonts& fonts,
     const V2LabCallbacks& cb);
 
 // Renders the compact 7-step DIY Soldering Build Guide toolbar above Stripboard / Breadboard.
@@ -95,12 +95,12 @@ void draw_build_guide_bar(
     V2LabState& state,
     CanvasViewport& viewport,
     const layout::Board& board,
-    const StudioFonts& fonts);
+    const ThemeFonts& fonts);
 
 // Renders the Pre-Chain Dry DI Mini-Looper strip inside the Simulate panel.
 void draw_di_looper_strip(
     dsp::Engine& engine,
     double active_sample_rate,
-    const StudioFonts& fonts);
+    const ThemeFonts& fonts);
 
 } // namespace tonegrid::ui
