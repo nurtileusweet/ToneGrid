@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
@@ -485,6 +486,11 @@ bool parse_engineering_value(std::string_view text, double& out_value) noexcept 
     }
     out_value = result;
     return true;
+    } catch (const std::exception& ex) {
+        out_netlist = CircuitNetlist{};
+        out_error = std::string("Invalid netlist JSON: ") + ex.what();
+        return false;
+    }
 }
 
 bool parse_netlist_json(
@@ -497,10 +503,12 @@ bool parse_netlist_json(
     nlohmann::json root;
     try {
         root = nlohmann::json::parse(json_text.begin(), json_text.end());
-    } catch (const nlohmann::json::parse_error& ex) {
+    } catch (const std::exception& ex) {
         out_error = std::string("JSON parse error: ") + ex.what();
         return false;
     }
+
+    try {
 
     if (!root.is_object()) {
         out_error = "Netlist root must be a JSON object.";
@@ -935,6 +943,11 @@ bool parse_netlist_json(
     }
 
     return true;
+    } catch (const std::exception& ex) {
+        out_netlist = CircuitNetlist{};
+        out_error = std::string("Invalid netlist JSON: ") + ex.what();
+        return false;
+    }
 }
 
 bool parse_netlist_file(
