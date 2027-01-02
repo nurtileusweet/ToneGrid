@@ -40,9 +40,12 @@
   - **New Blank Preset** (with `9V`, `12V`, `18V`, `250V Tube B+` rail selection), **Save Current Preset to Library** (`assets/circuits/user/`), **Import / Export** (`.psim` v2 & `.json`), and **Copy / Paste Preset JSON** via clipboard.
 - **4-Slot Serial SPICE Pedalboard Chain + Studio Noise Gate**
   - Chain up to 4 SPICE circuits in series (`Slot 1 → Slot 2 → Slot 3 → Slot 4 → NAM → IR → Noise Gate`) with lock-free hot-swapping, per-slot smooth bypass, automatic inter-stage level attenuation, and an end-of-chain hysteresis Noise Gate.
-- **Neural Amp Modeler (NAM), Cabinet IR, Live Audio Telemetry, A/B FFT & AI Tools**
-  - Built-in `NeuralAmpModelerCore` with `-18 dBFS` loudness calibration, 64-tap Blackman-Harris Windowed-Sinc IR resampling + partitioned FFT convolution (`FFTConvolver`) with sample-rate-invariant L2 normalization, live callback CPU % / peak % / XRUN & round-trip latency telemetry, zero-malloc 5-band real-time FFT A/B comparison, and cancellable Gemini (`x-goog-api-key`) / OpenAI circuit debugger & image-to-schematic importer.
-- **Desktop Polish & Safe Persistence (`v1.3.0`)**
+- **Neural Amp Modeler (NAM), Built-in Cabinet IRs, Tuner, WAV Recorder & A/B Tools (`v1.4.0`)**
+  - Built-in `NeuralAmpModelerCore` with `-18 dBFS` loudness calibration, 64-tap Blackman-Harris Windowed-Sinc IR resampling + **4 built-in royalty-free Cabinet IRs** (`4x12 British V30`, `2x12 American Open-Back`, `1x12 Studio Combo`, `4x10 Bass Punch`) with sample-rate-invariant L2 normalization.
+  - **Built-in Chromatic Guitar Tuner** (lock-free YIN pitch detector with cent-needle meter), **24-bit WAV Rig Recorder & Exporter**, **A/B Auto-Level Matching (±12 dB)**, live callback **CPU % / Peak % / XRUN & RT latency** telemetry, and **USB Audio Hot-Plug (`WM_DEVICECHANGE`)** + automatic WASAPI Shared/DirectSound/WinMM fallback.
+  - Zero-malloc 5-band real-time FFT A/B comparison, and cancellable Gemini (`x-goog-api-key`) / OpenAI circuit debugger & image-to-schematic importer.
+- **1:1 Printable DIY Exports & Desktop Polish (`v1.3.0`–`v1.4.0`)**
+  - **1:1 Physical Millimeter SVG Print Exports:** Stripboard Component Side, **Mirrored Copper Side Track-Cut Guide** (exact `2.54 mm` pitch), **`1590B` / `1590BB` Enclosure Drill Templates** (with pot/footswitch/jack hole diameters and `50 mm` calibration ruler), and Vector Schematic SVG.
   - Standalone static MSVC CRT (`/MT`) binary — runs on clean Windows 10/11 without VC++ Redistributable DLLs.
   - Per-Monitor v2 HiDPI (`WM_DPICHANGED`) dynamic font & UI scaling, OS Drag & Drop (`.psim`, `.json`, `.nam`, `.wav`, schematic images), `%APPDATA%\ToneGrid` user presets & persistent settings (with Windows DPAPI encrypted API keys), unsaved-changes exit guard + crash autosave recovery, and rotating logs + crash minidumps in `%LOCALAPPDATA%\ToneGrid\logs`.
 

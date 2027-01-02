@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -9,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "tonegrid/dsp/builtin_irs.hpp"
 #include "tonegrid/dsp/di_library.hpp"
 #include "tonegrid/dsp/engine.hpp"
 
@@ -600,6 +602,109 @@ int main() {
         if (!(quiet_peak < 1.0e-5f && !gate.is_open())) {
             std::cerr << "FAIL: NoiseGate did not suppress quiet hiss (peak=" << quiet_peak << ")\n";
             return 1;
+        }
+    }
+
+    // 15. v1.4 Chromatic Guitar Tuner (YIN): E2 (82.41 Hz), A2 (110 Hz), A4 (440 Hz)
+    {
+        struct NoteCase { double hz; const char* name; };
+        const NoteCase cases[] = {
+            {82.4069, "E2"},
+            {110.0, "A2"},
+            {440.0, "A4"},
+        };
+        for (const auto& tc : cases) {
+            Engine t_eng;
+            t_eng.prepare(EngineConfig{.sample_rate = 48000.0, .max_block_size = 512});
+            t_eng.set_signal_source(SignalSource::LiveGuitar);
+            t_eng.set_bypass_monitoring(true);
+
+            std::vector<float> sine(2048);
+            std::vector<float> dummy_out(2048);
+            for (std::size_t i = 0; i < sine.size(); ++i) {
+                sine[i] = 0.25f * std::sin(2.0f * 3.14159265f * static_cast<float>(tc.hz) * static_cast<float>(i) / 48000.0f);
+            }
+            t_eng.process_duplex(sine.data(), 1, dummy_out.data(), 1, 2048);
+            const auto rd = t_eng.tuner().analyze(48000.0);
+            if (!rd.valid || std::string(rd.note_name.data()) != tc.name || std::fabs(rd.cents) > 3.5f) {
+                std::cerr << "FAIL: Tuner mismatch for " << tc.name << " (" << tc.hz
+                          << " Hz): got valid=" << rd.valid << " note=" << rd.note_name.data()
+                          << " freq=" << rd.frequency_hz << " cents=" << rd.cents << "\n";
+                return 1;
+            }
+        }
+    }
+
+    // 16. v1.4 Lock-Free WAV Recorder + 24-bit Stereo WAV File Export
+    {
+        Engine rec_eng;
+        rec_eng.prepare(EngineConfig{.sample_rate = 48000.0, .max_block_size = 256});
+        rec_eng.set_signal_source(SignalSource::LiveGuitar);
+        rec_eng.set_bypass_monitoring(true);
+
+        rec_eng.wav_recorder().start_recording(48000.0);
+        std::vector<float> in_blk(256, 0.2f);
+        std::vector<float> out_blk(256, 0.0f);
+        for (int b = 0; b < 4; ++b) {
+            rec_eng.process_duplex(in_blk.data(), 1, out_blk.data(), 1, 256);
+            rec_eng.wav_recorder().drain_to_storage();
+        }
+        rec_eng.wav_recorder().stop_recording();
+
+        if (rec_eng.wav_recorder().recorded_frames() != 1024 ||
+            rec_eng.wav_recorder().dropped_samples() != 0) {
+            std::cerr << "FAIL: WavRecorder frame count mismatch: "
+                      << rec_eng.wav_recorder().recorded_frames() << "\n";
+            return 1;
+        }
+
+        const auto tmp_wav = std::filesystem::temp_directory_path() / "tonegrid_v14_rec_test.wav";
+        std::string werr;
+        if (!rec_eng.wav_recorder().save_wav_24bit(tmp_wav, werr, true)) {
+            std::cerr << "FAIL: save_wav_24bit failed: " << werr << "\n";
+            return 1;
+        }
+        std::ifstream ifs(tmp_wav, std::ios::binary);
+        char hdr[12] = {};
+        ifs.read(hdr, 12);
+        ifs.close();
+        const auto fsz = std::filesystem::file_size(tmp_wav);
+        std::error_code ec;
+        std::filesystem::remove(tmp_wav, ec);
+
+        if (std::string(hdr, 4) != "RIFF" || std::string(hdr + 8, 4) != "WAVE" || fsz != 44 + 1024 * 6) {
+            std::cerr << "FAIL: Exported 24-bit WAV header or file size invalid (size=" << fsz << ")\n";
+            return 1;
+        }
+    }
+
+    // 17. v1.4 Built-in Royalty-Free Cabinet IR Library (all 4 presets)
+    {
+        for (const auto& info : builtin_ir_presets()) {
+            auto ir_samples = generate_builtin_ir_samples(info.preset, 48000);
+            IrConvolver conv;
+            conv.prepare(48000.0);
+            std::string err;
+            if (!conv.load_impulse(std::move(ir_samples), 48000, err)) {
+                std::cerr << "FAIL: Built-in IR load failed for " << info.name << ": " << err << "\n";
+                return 1;
+            }
+            conv.prepare(48000.0);
+            std::array<float, 256> blk{};
+            blk[0] = 0.8f;
+            conv.process_mono_in_place(blk.data(), 256, 48000.0);
+            float peak = 0.0f;
+            for (float s : blk) {
+                if (!std::isfinite(s)) {
+                    std::cerr << "FAIL: Built-in IR produced NaN for " << info.name << "\n";
+                    return 1;
+                }
+                peak = std::max(peak, std::fabs(s));
+            }
+            if (peak < 1.0e-3f) {
+                std::cerr << "FAIL: Built-in IR output silent for " << info.name << "\n";
+                return 1;
+            }
         }
     }
 

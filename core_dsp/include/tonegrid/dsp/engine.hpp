@@ -12,6 +12,8 @@
 #include "tonegrid/dsp/noise_gate.hpp"
 #include "tonegrid/dsp/spectrum_analyzer.hpp"
 #include "tonegrid/dsp/spice/spice_processor.hpp"
+#include "tonegrid/dsp/tuner.hpp"
+#include "tonegrid/dsp/wav_recorder.hpp"
 
 namespace tonegrid::dsp {
 
@@ -64,6 +66,10 @@ public:
     void set_ab_mode(AbMonitorMode mode) noexcept;
     [[nodiscard]] AbMonitorMode ab_mode() const noexcept;
 
+    // Automatic loudness matching (+/-12 dB) for fair A/B tone comparisons (lock-free).
+    void set_ab_auto_level(bool enabled) noexcept;
+    [[nodiscard]] bool ab_auto_level() const noexcept;
+
     // Lock-free gain controls (dB, smoothly ramped per-sample inside process_duplex).
     void set_input_gain_db(float gain_db) noexcept;
     [[nodiscard]] float input_gain_db() const noexcept;
@@ -107,6 +113,12 @@ public:
     [[nodiscard]] SpectrumAnalyzer& spectrum_analyzer() noexcept;
     [[nodiscard]] const SpectrumAnalyzer& spectrum_analyzer() const noexcept;
 
+    [[nodiscard]] ChromaticTuner& tuner() noexcept;
+    [[nodiscard]] const ChromaticTuner& tuner() const noexcept;
+
+    [[nodiscard]] WavRecorder& wav_recorder() noexcept;
+    [[nodiscard]] const WavRecorder& wav_recorder() const noexcept;
+
     // Real-time audio callback entry point: strictly lock-free and allocation-free.
     void process_duplex(
         const float* input,
@@ -131,6 +143,7 @@ private:
     std::atomic<std::uint8_t> input_channel_mode_{static_cast<std::uint8_t>(InputChannelMode::Channel1)};
     std::atomic<std::uint8_t> signal_source_{static_cast<std::uint8_t>(SignalSource::LiveGuitar)};
     std::atomic<std::uint8_t> ab_mode_{static_cast<std::uint8_t>(AbMonitorMode::YourCircuit)};
+    std::atomic<bool> ab_auto_level_{true};
 
     std::atomic<float> input_gain_db_{0.0f};
     std::atomic<float> output_gain_db_{0.0f};
@@ -145,6 +158,8 @@ private:
     IrConvolver ir_convolver_{};
     NoiseGate noise_gate_{};
     SpectrumAnalyzer spectrum_analyzer_{};
+    ChromaticTuner tuner_{};
+    WavRecorder wav_recorder_{};
     LevelMeter input_meter_{};
     LevelMeter output_meter_{};
 
@@ -154,8 +169,12 @@ private:
     std::array<float, kWorkChunkFrames> slot_dry_buffer_{};
     std::array<float, kWorkChunkFrames> reference_buffer_{};
     std::array<float, kWorkChunkFrames> circuit_fft_buffer_{};
+    std::array<float, kWorkChunkFrames> recorder_scratch_buffer_{};
     float source_blend_ = 0.0f;
     float ab_ref_blend_ = 0.0f;
+    float ab_circuit_env_ = 0.0f;
+    float ab_ref_env_ = 0.0f;
+    float ab_ref_comp_gain_ = 1.0f;
     float smoothed_input_gain_ = 1.0f;
     float smoothed_output_gain_ = 1.0f;
     float spice_wet_blend_ = 1.0f;

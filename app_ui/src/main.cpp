@@ -36,12 +36,14 @@
 #include "theme.hpp"
 #include "tonegrid_version.hpp"
 #include "widgets.hpp"
+#include "tonegrid/dsp/builtin_irs.hpp"
 #include "tonegrid/dsp/di_library.hpp"
 #include "tonegrid/dsp/di_player.hpp"
 #include "tonegrid/dsp/engine.hpp"
 #include "tonegrid/layout/auto_router.hpp"
 #include "tonegrid/layout/board.hpp"
 #include "tonegrid/layout/psim_project.hpp"
+#include "tonegrid/layout/svg_exporter.hpp"
 #include "tonegrid/layout/validator.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
@@ -70,6 +72,7 @@ float g_dpiScale = 1.0f;
 float g_pendingDpiScale = 0.0f;
 bool g_closeRequested = false;
 bool g_allowImmediateDestroy = false;
+bool g_audioDevicesChanged = false;
 std::vector<std::wstring> g_droppedFiles;
 std::vector<RECT> g_topbar_interactive_rects;
 
@@ -235,6 +238,10 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         DragFinish(hDrop);
+        return 0;
+    }
+    case WM_DEVICECHANGE: {
+        g_audioDevicesChanged = true;
         return 0;
     }
     case WM_CLOSE: {
@@ -595,6 +602,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     auto builtin_presets = scan_builtin_circuit_presets(resolved_assets_dir);
     int selected_preset_idx = -1;
     int selected_di_preset_idx = -1;
+    int selected_builtin_ir_idx = -1;
+    bool tuner_enabled = true;
 
     // UI Workspace & Cirkit Shell State (start directly in Schematic Design view so circuits are visible immediately!)
     WorkspaceMode active_mode = WorkspaceMode::Design;
@@ -1129,6 +1138,38 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         }
         dsp_engine.nam_processor().reclaim_retired();
         dsp_engine.ir_convolver().reclaim_retired();
+        if (dsp_engine.wav_recorder().is_recording()) {
+            dsp_engine.wav_recorder().drain_to_storage();
+        }
+
+        // USB Audio Interface Hot-Plug Detection (WM_DEVICECHANGE)
+        if (g_audioDevicesChanged) {
+            g_audioDevicesChanged = false;
+            std::string prev_cap;
+            std::string prev_pb;
+            if (selected_capture >= 0 &&
+                static_cast<std::size_t>(selected_capture) < audio_io.capture_devices().size()) {
+                prev_cap = audio_io.capture_devices()[static_cast<std::size_t>(selected_capture)].name;
+            }
+            if (selected_playback >= 0 &&
+                static_cast<std::size_t>(selected_playback) < audio_io.playback_devices().size()) {
+                prev_pb = audio_io.playback_devices()[static_cast<std::size_t>(selected_playback)].name;
+            }
+            if (audio_io.refresh_devices()) {
+                selected_capture = audio_io.default_capture_index();
+                selected_playback = audio_io.default_playback_index();
+                const auto& caps = audio_io.capture_devices();
+                for (std::size_t i = 0; i < caps.size(); ++i) {
+                    if (caps[i].name == prev_cap) { selected_capture = static_cast<int>(i); break; }
+                }
+                const auto& pbs = audio_io.playback_devices();
+                for (std::size_t i = 0; i < pbs.size(); ++i) {
+                    if (pbs[i].name == prev_pb) { selected_playback = static_cast<int>(i); break; }
+                }
+                tonegrid::ui::log_info("Audio device list refreshed after WM_DEVICECHANGE.");
+                status_toast = "Audio devices updated (hot-plug)";
+            }
+        }
 
         if (auto di_res = asset_loader.take_di_result(); di_res.has_value()) {
             if (di_res->ok && di_res->clip) {
@@ -1578,6 +1619,59 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                 }
                             }
                         }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::BeginMenu("Export Print SVG (1:1 mm)...")) {
+                        auto save_svg_file = [&](const std::string& svg_text, const wchar_t* title_w, const std::string& kind) {
+                            const std::wstring p = save_file_dialog(
+                                hwnd, L"SVG Vector Print (*.svg)\0*.svg\0All Files (*.*)\0*.*\0", L"svg", title_w);
+                            if (!p.empty()) {
+                                std::ofstream ofs(std::filesystem::path(p), std::ios::binary | std::ios::trunc);
+                                if (ofs.is_open()) {
+                                    ofs << svg_text;
+                                    status_toast = "Exported " + kind + ": " +
+                                                   wide_to_utf8(std::filesystem::path(p).filename().wstring());
+                                } else {
+                                    status_toast = "Failed to write SVG file.";
+                                }
+                            }
+                        };
+                        if (ImGui::MenuItem("Stripboard 1:1 (Component / Top View)...")) {
+                            if (active_board.type() != tonegrid::layout::BoardType::Stripboard) {
+                                regenerate_board(tonegrid::layout::BoardType::Stripboard);
+                            }
+                            save_svg_file(
+                                tonegrid::layout::export_stripboard_svg(active_board, active_layout_netlist, false),
+                                L"Export 1:1 Stripboard Top View (SVG)", "Stripboard Top SVG");
+                        }
+                        if (ImGui::MenuItem("Stripboard 1:1 (Mirrored Copper Cut-Guide)...")) {
+                            if (active_board.type() != tonegrid::layout::BoardType::Stripboard) {
+                                regenerate_board(tonegrid::layout::BoardType::Stripboard);
+                            }
+                            save_svg_file(
+                                tonegrid::layout::export_stripboard_svg(active_board, active_layout_netlist, true),
+                                L"Export 1:1 Mirrored Copper Track-Cut Guide (SVG)", "Mirrored Copper SVG");
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("1590B Enclosure Drill Template (60.5x112.5mm)...")) {
+                            save_svg_file(
+                                tonegrid::layout::export_enclosure_drill_svg(
+                                    active_layout_netlist, tonegrid::layout::EnclosureType::Hammond1590B),
+                                L"Export 1590B 1:1 Drill Template (SVG)", "1590B Drill Template");
+                        }
+                        if (ImGui::MenuItem("1590BB Enclosure Drill Template (94.5x120mm)...")) {
+                            save_svg_file(
+                                tonegrid::layout::export_enclosure_drill_svg(
+                                    active_layout_netlist, tonegrid::layout::EnclosureType::Hammond1590BB),
+                                L"Export 1590BB 1:1 Drill Template (SVG)", "1590BB Drill Template");
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Schematic Diagram (Vector SVG)...")) {
+                            save_svg_file(
+                                tonegrid::layout::export_schematic_svg(active_project),
+                                L"Export Circuit Schematic (SVG)", "Schematic SVG");
+                        }
+                        ImGui::EndMenu();
                     }
                     ImGui::Separator();
                     if (ImGui::MenuItem("Open User Presets Folder (%APPDATA%)")) {
@@ -2839,6 +2933,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     if (ImGui::Checkbox("Exclusive", &exclusive_mode) && status.running) {
                         restart_audio = true;
                     }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Refresh##adev")) {
+                        g_audioDevicesChanged = true;
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Refresh Windows Audio / USB Devices");
                     if (restart_audio) {
                         audio_io.start_duplex(selected_capture, selected_playback,
                             kBufferOptions[static_cast<std::size_t>(selected_buffer_idx)], exclusive_mode);
@@ -3080,7 +3179,81 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                     bool ir_b = dsp_engine.ir_bypass();
                     if (ImGui::Checkbox("Bypass IR ", &ir_b)) dsp_engine.set_ir_bypass(ir_b);
                     ImGui::SameLine();
-                    ImGui::TextDisabled(ir_info.loaded ? loaded_ir_name.c_str() : "(No IR loaded)");
+                    const auto& builtin_irs = tonegrid::dsp::builtin_ir_presets();
+                    const char* ir_prev =
+                        (selected_builtin_ir_idx >= 0 &&
+                         static_cast<std::size_t>(selected_builtin_ir_idx) < builtin_irs.size())
+                            ? builtin_irs[static_cast<std::size_t>(selected_builtin_ir_idx)].name
+                            : (ir_info.loaded ? loaded_ir_name.c_str() : "Built-in Cab IR...");
+                    ImGui::SetNextItemWidth(220.0f);
+                    if (ImGui::BeginCombo("##builtin_ir_combo", ir_prev)) {
+                        for (std::size_t i = 0; i < builtin_irs.size(); ++i) {
+                            const bool sel = (selected_builtin_ir_idx == static_cast<int>(i));
+                            if (ImGui::Selectable(builtin_irs[i].name, sel)) {
+                                selected_builtin_ir_idx = static_cast<int>(i);
+                                const std::uint32_t sr =
+                                    (status.sample_rate > 0) ? status.sample_rate : 48000U;
+                                std::string ir_err;
+                                auto samples = tonegrid::dsp::generate_builtin_ir_samples(
+                                    builtin_irs[i].preset, sr);
+                                if (dsp_engine.ir_convolver().load_impulse(std::move(samples), sr, ir_err)) {
+                                    loaded_ir_name = builtin_irs[i].name;
+                                    dsp_engine.set_ir_bypass(false);
+                                    status_toast = "Loaded Cabinet IR: " + loaded_ir_name;
+                                }
+                            }
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("%s", builtin_irs[i].description);
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    // WAV Recorder & 24-bit Export bar
+                    auto& rec = dsp_engine.wav_recorder();
+                    const bool is_rec = rec.is_recording();
+                    if (is_rec) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.86f, 0.18f, 0.18f, 1.0f));
+                    if (ImGui::Button(is_rec ? "Stop REC" : "REC WAV", ImVec2(84.0f, 24.0f))) {
+                        if (!is_rec) {
+                            const double sr = (status.sample_rate > 0)
+                                                  ? static_cast<double>(status.sample_rate)
+                                                  : dsp_engine.config().sample_rate;
+                            rec.start_recording(sr);
+                            status_toast = "Recording processed rig output...";
+                        } else {
+                            rec.stop_recording();
+                            status_toast = "Recorded " + format_time_mmss(rec.recorded_seconds()) + " of audio";
+                        }
+                    }
+                    if (is_rec) ImGui::PopStyleColor();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(is_rec || rec.recorded_frames() == 0);
+                    if (ImGui::Button("Export 24-bit WAV...", ImVec2(142.0f, 24.0f))) {
+                        const std::wstring p = save_file_dialog(
+                            hwnd, L"WAV Audio (*.wav)\0*.wav\0All Files (*.*)\0*.*\0", L"wav",
+                            L"Export Recorded Rig Audio (24-bit WAV)");
+                        if (!p.empty()) {
+                            std::string werr;
+                            if (rec.save_wav_24bit(std::filesystem::path(p), werr, true)) {
+                                status_toast = "Exported WAV: " +
+                                               wide_to_utf8(std::filesystem::path(p).filename().wstring());
+                            } else {
+                                status_toast = "WAV export failed: " + werr;
+                            }
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::PushFont(fonts.mono);
+                    if (is_rec) {
+                        ImGui::TextColored(ImVec4(0.94f, 0.27f, 0.27f, 1.0f),
+                            "REC %s", format_time_mmss(rec.recorded_seconds()).c_str());
+                    } else if (rec.recorded_frames() > 0) {
+                        ImGui::TextDisabled("Take: %s", format_time_mmss(rec.recorded_seconds()).c_str());
+                    } else {
+                        ImGui::TextDisabled("Ready");
+                    }
+                    ImGui::PopFont();
 
                     ImGui::Separator();
 
@@ -3145,9 +3318,59 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                                                       : dsp_engine.config().sample_rate;
                     dsp_engine.spectrum_analyzer().compute_snapshot(active_sr, spectrum_snapshot);
 
+                    // Compact Built-in Chromatic Guitar Tuner
+                    ImGui::PushFont(fonts.semibold);
+                    ImGui::TextUnformatted("Chromatic Tuner");
+                    ImGui::PopFont();
+                    ImGui::SameLine();
+                    ImGui::Checkbox("Active##tuner", &tuner_enabled);
+                    if (tuner_enabled) {
+                        const auto tr = dsp_engine.tuner().analyze(active_sr);
+                        ImGui::SameLine(0.0f, 12.0f);
+                        ImGui::PushFont(fonts.mono);
+                        const bool in_tune = tr.valid && std::fabs(tr.cents) <= 3.0f;
+                        if (tr.valid) {
+                            ImGui::TextColored(
+                                in_tune ? ImVec4(0.133f, 0.773f, 0.369f, 1.0f) : ImVec4(0.96f, 0.72f, 0.14f, 1.0f),
+                                "%-3s | %6.1f Hz | %+5.1f c%s",
+                                tr.note_name.data(), tr.frequency_hz, tr.cents,
+                                in_tune ? "  [IN TUNE]" : "");
+                        } else {
+                            ImGui::TextDisabled("--  |   0.0 Hz |  0.0 c  (Pluck a string)");
+                        }
+                        ImGui::PopFont();
+
+                        // Visual cent-needle bar (-50c .. 0 .. +50c)
+                        const ImVec2 tp = ImGui::GetCursorScreenPos();
+                        const float tw = std::max(160.0f, ImGui::GetContentRegionAvail().x);
+                        constexpr float th = 14.0f;
+                        ImGui::Dummy(ImVec2(tw, th));
+                        ImDrawList* t_dl = ImGui::GetWindowDrawList();
+                        t_dl->AddRectFilled(tp, ImVec2(tp.x + tw, tp.y + th), IM_COL32(18, 18, 24, 255), 3.0f);
+                        const float cx = tp.x + tw * 0.5f;
+                        t_dl->AddLine(ImVec2(cx, tp.y), ImVec2(cx, tp.y + th), IM_COL32(34, 197, 94, 160), 2.0f);
+                        if (tr.valid) {
+                            const float norm = std::clamp(tr.cents / 50.0f, -1.0f, 1.0f);
+                            const float nx = cx + norm * (tw * 0.46f);
+                            const ImU32 ncol = in_tune ? tonegrid::ui::colors::kLedGreen
+                                                       : tonegrid::ui::colors::kAmber;
+                            t_dl->AddRectFilled(
+                                ImVec2(nx - 3.0f, tp.y + 2.0f),
+                                ImVec2(nx + 3.0f, tp.y + th - 2.0f),
+                                ncol, 2.0f);
+                        }
+                        t_dl->AddRect(tp, ImVec2(tp.x + tw, tp.y + th), tonegrid::ui::colors::kBorder, 3.0f);
+                    }
+                    ImGui::Separator();
+
                     ImGui::PushFont(fonts.semibold);
                     ImGui::TextUnformatted("A/B Comparison & Real-Time FFT Overlay");
                     ImGui::PopFont();
+                    ImGui::SameLine();
+                    bool ab_match = dsp_engine.ab_auto_level();
+                    if (ImGui::Checkbox("Auto-Level Match##ab", &ab_match)) {
+                        dsp_engine.set_ab_auto_level(ab_match);
+                    }
 
                     const bool is_your = (dsp_engine.ab_mode() == tonegrid::dsp::AbMonitorMode::YourCircuit);
                     if (is_your) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.388f, 0.400f, 0.945f, 1.0f));

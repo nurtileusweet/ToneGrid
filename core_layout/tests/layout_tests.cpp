@@ -4,6 +4,7 @@
 #include "tonegrid/layout/auto_router.hpp"
 #include "tonegrid/layout/board.hpp"
 #include "tonegrid/layout/psim_project.hpp"
+#include "tonegrid/layout/svg_exporter.hpp"
 #include "tonegrid/layout/validator.hpp"
 
 int main() {
@@ -350,6 +351,55 @@ int main() {
             if (deserialize_psim_json(mut, parsed, err, &warns)) {
                 (void)psim_to_spice_json(parsed);
             }
+        }
+    }
+
+    // 10. v1.4 1:1 mm SVG Print Exporters (Stripboard Top/Mirrored, 1590B/1590BB Drill, Schematic)
+    {
+        PsimProject p;
+        p.meta.name = "JCM800 Test Pedal";
+        p.meta.author = "DIYer";
+        p.meta.supply_voltage = 18.0;
+        p.components = {
+            PsimComponent{.id = "R1", .type = "R", .label = "R1", .value = "10k", .pins = {{"a", "in"}, {"b", "n1"}}},
+            PsimComponent{.id = "C1", .type = "C", .label = "C1", .value = "47nF", .pins = {{"a", "n1"}, {"b", "0"}}},
+            PsimComponent{.id = "VR1", .type = "Pot", .label = "Gain", .value = "100k", .pins = {{"cw", "n1"}, {"wiper", "out"}, {"ccw", "0"}}},
+            PsimComponent{.id = "VR2", .type = "Pot", .label = "Level", .value = "100k", .pins = {{"cw", "n1"}, {"wiper", "out"}, {"ccw", "0"}}},
+        };
+        const auto ln = psim_to_layout_netlist(p);
+        const auto cands = auto_route_netlist(ln, AutoRouteOptions{.board_type = BoardType::Stripboard});
+        if (cands.empty()) {
+            std::cerr << "FAIL: Stripboard route empty for SVG test\n";
+            return 1;
+        }
+        const std::string svg_top = export_stripboard_svg(cands[0].board, ln, false);
+        const std::string svg_mir = export_stripboard_svg(cands[0].board, ln, true);
+        const std::string svg_1590b = export_enclosure_drill_svg(ln, EnclosureType::Hammond1590B);
+        const std::string svg_1590bb = export_enclosure_drill_svg(ln, EnclosureType::Hammond1590BB);
+        const std::string svg_sch = export_schematic_svg(p);
+
+        if (svg_top.find("<svg") == std::string::npos || svg_top.find("25.4 mm") == std::string::npos ||
+            svg_top.find("R1") == std::string::npos) {
+            std::cerr << "FAIL: Stripboard Top SVG missing expected geometry/calibration\n";
+            return 1;
+        }
+        if (svg_mir.find("MIRRORED COPPER SIDE") == std::string::npos || svg_mir.find("mm\"") == std::string::npos) {
+            std::cerr << "FAIL: Stripboard Mirrored Copper SVG missing tag/mm units\n";
+            return 1;
+        }
+        if (svg_1590b.find("1590B") == std::string::npos || svg_1590b.find("D=7.00mm") == std::string::npos ||
+            svg_1590b.find("D=12.00mm") == std::string::npos || svg_1590b.find("50.0 mm") == std::string::npos) {
+            std::cerr << "FAIL: 1590B Drill Template SVG missing expected drill markers\n";
+            return 1;
+        }
+        if (svg_1590bb.find("1590BB") == std::string::npos || svg_1590bb.find("94.5 x 120.0 mm") == std::string::npos) {
+            std::cerr << "FAIL: 1590BB Drill Template SVG missing dimensions\n";
+            return 1;
+        }
+        if (svg_sch.find("<svg") == std::string::npos || svg_sch.find("JCM800 Test Pedal") == std::string::npos ||
+            svg_sch.find("18.00V") == std::string::npos) {
+            std::cerr << "FAIL: Schematic SVG missing expected title/supply metadata\n";
+            return 1;
         }
     }
 

@@ -2,6 +2,7 @@ add_library(core_layout STATIC
     src/auto_router.cpp
     src/board.cpp
     src/psim_project.cpp
+    src/svg_exporter.cpp
     src/validator.cpp
 )
 

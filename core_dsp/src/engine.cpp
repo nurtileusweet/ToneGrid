@@ -113,6 +113,10 @@ void Engine::prepare(const EngineConfig& config) {
     ir_convolver_.prepare(config_.sample_rate);
     noise_gate_.prepare(config_.sample_rate);
     spectrum_analyzer_.reset();
+    tuner_.reset();
+    ab_circuit_env_ = 0.0f;
+    ab_ref_env_ = 0.0f;
+    ab_ref_comp_gain_ = 1.0f;
     input_meter_.prepare(config_.sample_rate);
     output_meter_.prepare(config_.sample_rate);
 }
@@ -151,6 +155,14 @@ void Engine::set_ab_mode(AbMonitorMode mode) noexcept {
 
 AbMonitorMode Engine::ab_mode() const noexcept {
     return static_cast<AbMonitorMode>(ab_mode_.load(std::memory_order_relaxed));
+}
+
+void Engine::set_ab_auto_level(bool enabled) noexcept {
+    ab_auto_level_.store(enabled, std::memory_order_relaxed);
+}
+
+bool Engine::ab_auto_level() const noexcept {
+    return ab_auto_level_.load(std::memory_order_relaxed);
 }
 
 void Engine::set_input_gain_db(float gain_db) noexcept {
@@ -261,6 +273,22 @@ const SpectrumAnalyzer& Engine::spectrum_analyzer() const noexcept {
     return spectrum_analyzer_;
 }
 
+ChromaticTuner& Engine::tuner() noexcept {
+    return tuner_;
+}
+
+const ChromaticTuner& Engine::tuner() const noexcept {
+    return tuner_;
+}
+
+WavRecorder& Engine::wav_recorder() noexcept {
+    return wav_recorder_;
+}
+
+const WavRecorder& Engine::wav_recorder() const noexcept {
+    return wav_recorder_;
+}
+
 void Engine::process_duplex(
     const float* input,
     std::uint32_t input_channels,
@@ -334,6 +362,9 @@ void Engine::process_duplex(
             in_peak = std::max(in_peak, abs_in);
             in_sum_sq += static_cast<double>(mono_in) * static_cast<double>(mono_in);
         }
+
+        // Feed lock-free chromatic tuner directly from clean input stage
+        tuner_.push_samples(mono_work_buffer_.data(), chunk);
 
         // 2. Real-Time SPICE Pedalboard Chain (Slot 0 -> Slot 1 -> Slot 2 -> Slot 3, BEFORE NAM)
         const bool spice_fully_bypassed = (spice_wet_blend_ <= 0.0f && target_spice_wet <= 0.0f);
@@ -481,11 +512,29 @@ void Engine::process_duplex(
         // 3.5. End-of-chain Studio Noise Gate (cuts pickup hum + SPICE/NAM hiss cleanly)
         noise_gate_.process_mono_in_place(mono_work_buffer_.data(), chunk, sr);
 
-        // 4. Smoothed Output Gain + synchronized A/B Switch + FFT capture + stereo output write
+        // 4. Smoothed Output Gain + synchronized A/B Switch (with optional loudness compensation)
+        //    + FFT capture + WAV recorder tap + stereo output write
+        const bool ab_comp_enabled = ab_auto_level_.load(std::memory_order_relaxed);
+        const float env_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(sr * 0.25)));
+        const float comp_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(sr * 0.08)));
+
         for (std::uint32_t i = 0; i < chunk; ++i) {
             smoothed_output_gain_ += (target_out_gain - smoothed_output_gain_) * gain_smooth_coeff;
             const float circuit_out = sanitize_sample(mono_work_buffer_[i] * smoothed_output_gain_);
             circuit_fft_buffer_[i] = circuit_out;
+
+            const float ref_raw = reference_buffer_[i];
+            if (ab_comp_enabled && std::fabs(ref_raw) > 1.0e-5f && std::fabs(circuit_out) > 1.0e-5f) {
+                ab_circuit_env_ += (std::fabs(circuit_out) - ab_circuit_env_) * env_coeff;
+                ab_ref_env_ += (std::fabs(ref_raw) - ab_ref_env_) * env_coeff;
+                const float desired_gain = (ab_ref_env_ > 1.0e-4f)
+                                               ? std::clamp(ab_circuit_env_ / ab_ref_env_, 0.25f, 4.0f)
+                                               : 1.0f;
+                ab_ref_comp_gain_ += (desired_gain - ab_ref_comp_gain_) * comp_coeff;
+            } else if (!ab_comp_enabled) {
+                ab_ref_comp_gain_ += (1.0f - ab_ref_comp_gain_) * comp_coeff;
+            }
+            const float ref_matched = ref_raw * ab_ref_comp_gain_;
 
             if (ab_ref_blend_ < target_ab_ref) {
                 ab_ref_blend_ = std::min(target_ab_ref, ab_ref_blend_ + source_blend_step);
@@ -494,8 +543,9 @@ void Engine::process_duplex(
             }
 
             const float ab_out =
-                circuit_out * (1.0f - ab_ref_blend_) + reference_buffer_[i] * ab_ref_blend_;
+                circuit_out * (1.0f - ab_ref_blend_) + ref_matched * ab_ref_blend_;
             const float mono_out = monitor_enabled ? sanitize_sample(ab_out) : 0.0f;
+            recorder_scratch_buffer_[i] = mono_out;
 
             const float abs_out = std::fabs(mono_out);
             out_peak = std::max(out_peak, abs_out);
@@ -510,8 +560,9 @@ void Engine::process_duplex(
             }
         }
 
-        // Push synchronized Your Circuit & Reference streams into lock-free FFT ring buffer.
+        // Push synchronized Your Circuit & Reference streams into lock-free FFT ring & WAV recorder.
         spectrum_analyzer_.push_samples(circuit_fft_buffer_.data(), reference_buffer_.data(), chunk);
+        wav_recorder_.push_samples_rt(recorder_scratch_buffer_.data(), chunk);
 
         offset += chunk;
     }

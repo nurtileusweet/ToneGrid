@@ -89,6 +89,7 @@ else()
 endif()
 
 set(CORE_DSP_SOURCES
+    src/builtin_irs.cpp
     src/di_library.cpp
     src/di_player.cpp
     src/engine.cpp
@@ -96,6 +97,8 @@ set(CORE_DSP_SOURCES
     src/nam_processor.cpp
     src/noise_gate.cpp
     src/spectrum_analyzer.cpp
+    src/tuner.cpp
+    src/wav_recorder.cpp
     src/spice/circuit_solver.cpp
     src/spice/mna_solver.cpp
     src/spice/netlist.cpp

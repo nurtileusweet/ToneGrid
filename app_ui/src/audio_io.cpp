@@ -213,11 +213,11 @@ bool AudioIO::initialize() {
         return true;
     }
 
-    const ma_backend backends[] = {ma_backend_wasapi};
+    const ma_backend backends[] = {ma_backend_wasapi, ma_backend_dsound, ma_backend_winmm};
     const ma_context_config ctx_config = ma_context_config_init();
-    const ma_result res = ma_context_init(backends, 1, &ctx_config, &impl_->context);
+    const ma_result res = ma_context_init(backends, 3, &ctx_config, &impl_->context);
     if (res != MA_SUCCESS) {
-        impl_->last_error = std::string("Failed to initialize WASAPI context: ") +
+        impl_->last_error = std::string("Failed to initialize Windows audio context: ") +
                             ma_result_description(res);
         return false;
     }
@@ -363,8 +363,15 @@ bool AudioIO::start_duplex(
     config.pUserData = impl_.get();
 
     ma_result res = ma_device_init(&impl_->context, &config, &impl_->device);
+    if (res != MA_SUCCESS && exclusive_mode) {
+        // Gracefully fall back to shared mode if the driver rejects WASAPI Exclusive mode.
+        exclusive_mode = false;
+        if (has_capture) config.capture.shareMode = ma_share_mode_shared;
+        config.playback.shareMode = ma_share_mode_shared;
+        res = ma_device_init(&impl_->context, &config, &impl_->device);
+    }
     if (res != MA_SUCCESS) {
-        impl_->last_error = std::string("Failed to open WASAPI device: ") +
+        impl_->last_error = std::string("Failed to open audio device: ") +
                             ma_result_description(res);
         return false;
     }
@@ -441,6 +448,9 @@ AudioStreamStatus AudioIO::status() const {
         rt_latency_ms = (impl_->playback_only ? one_way_ms : (2.0f * one_way_ms)) +
                         (impl_->exclusive_mode ? 0.3f : 2.0f);
     }
+    const char* backend_str = impl_->context_initialized
+                                  ? ma_get_backend_name(impl_->context.backend)
+                                  : "WASAPI";
     return AudioStreamStatus{
         .running = impl_->stream_running,
         .playback_only = impl_->playback_only,
@@ -454,7 +464,7 @@ AudioStreamStatus AudioIO::status() const {
         .peak_cpu_percent = impl_->peak_cpu_pct.load(std::memory_order_relaxed),
         .xrun_count = impl_->xrun_count.load(std::memory_order_relaxed),
         .round_trip_latency_ms = rt_latency_ms,
-        .backend_name = "WASAPI",
+        .backend_name = (backend_str != nullptr) ? backend_str : "WASAPI",
         .last_error = impl_->last_error,
     };
 }

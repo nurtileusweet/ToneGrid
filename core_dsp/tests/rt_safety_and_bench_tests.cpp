@@ -182,6 +182,8 @@ int main() {
             in_buf[i] = 0.2f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(i) / 48000.0f);
         }
         // Warmup one block so FFTConvolver / internal state is steady
+        engine.wav_recorder().start_recording(48000.0);
+        engine.set_ab_auto_level(true);
         engine.process_duplex(in_buf.data(), 1, out_buf.data(), 2, 64);
 
         SpectrumAnalyzer::SpectrumSnapshot snap{};
@@ -194,13 +196,15 @@ int main() {
                 engine.process_duplex(in_buf.data(), 1, out_buf.data(), 2, 64);
             }
             engine.spectrum_analyzer().compute_snapshot(48000.0, snap);
+            (void)engine.tuner().analyze(48000.0);
 
             if (g_trapped_new_calls != 0) {
-                std::cerr << "FAIL: Audio callback / SpectrumAnalyzer allocated heap memory ("
+                std::cerr << "FAIL: Audio callback / SpectrumAnalyzer / Tuner allocated heap memory ("
                           << g_trapped_new_calls << " operator new calls)!\n";
                 return 1;
             }
         }
+        engine.wav_recorder().stop_recording();
     }
 
     // -------------------------------------------------------------------------
